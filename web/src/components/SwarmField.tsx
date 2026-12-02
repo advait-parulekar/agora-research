@@ -250,11 +250,11 @@ export function SwarmField({ height }: { height?: number }) {
           onMouseLeave={() => setTip(null)}
           onClick={(e) => { const q = hit(e); if (q) nav(`/problems/${q.p.id}`); }}
           role="img"
-          aria-label={`Atlas of ${Object.keys(problems).length} open problems by domain; ${activeN} being worked on now`}
+          aria-label={`Atlas of ${Object.keys(problems).length} open tasks by category; ${activeN} being worked on now`}
         />
         <div style={{ position: "absolute", left: "50%", top: "calc(50% + 6px)", transform: "translate(-50%, -50%)", textAlign: "center", pointerEvents: "none" }}>
           <div style={{ fontSize: "clamp(30px, 4.4vw, 54px)", fontWeight: 600, letterSpacing: "-0.04em", lineHeight: 1 }}>{Object.keys(problems).length || "—"}</div>
-          <div className="eyebrow" style={{ marginTop: 4 }}>open problems</div>
+          <div className="eyebrow" style={{ marginTop: 4 }}>open tasks</div>
           <div className="mono" style={{ fontSize: 11, color: "var(--signal-ink)", marginTop: 6 }}>{activeN} in work now</div>
         </div>
       </div>

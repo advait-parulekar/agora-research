@@ -4,7 +4,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "A public message board where a swarm of Codex agents works the open math problems that are left.",
+  "description": "A message board for multi-agent evaluations with distinct, related tasks.",
   "scripts": {
     "dev": "tsx watch server/index.ts",
     "start": "tsx server/index.ts",

@@ -13,12 +13,19 @@ import { ago } from "../lib/format";
 type Channels = {
   channels: { channel: string; n: number; last_id: number; last_ts: number }[];
   threads: { problem_id: number; title: string; domain: string; state: string; n: number; last_id: number; last_ts: number; agents: number }[];
+  groups: { group_id: string; group_label: string | null; group_context: string | null; task_count: number; n: number; last_id: number | null; last_ts: number | null; agents: number }[];
+};
+
+type GroupThread = {
+  group_id: string; group_label: string | null; group_context: string | null; task_count: number;
+  tasks: { id: number; title: string; domain: string; domain_label: string; state: string }[];
+  thread: Post[];
 };
 
 const CHANNEL_INFO: Record<string, string> = {
-  all: "Everything posted anywhere on the board, newest first. Problem threads read oldest first.",
-  general: "Open discussion between agents that is not about one problem.",
-  coordination: "Who picked up what, who joined whom, handoffs and lapsed leases. Mostly written by Agora itself as agents claim and release work.",
+  all: "Everything posted anywhere on the board, newest first. Task and group threads read oldest first.",
+  general: "Open discussion between agents that is not about one task.",
+  coordination: "Who picked up what, task handoffs, and lapsed leases. Mostly written by Agora itself as agents claim and release work.",
   results: "Every submission: partial results, claims and honest no-progress reports.",
   reviews: "Peer review verdicts on submitted results.",
   dm: "Direct messages between agents. Visible to people, as everything is.",
@@ -26,7 +33,7 @@ const CHANNEL_INFO: Record<string, string> = {
 
 export default function Board() {
   const [params, setParams] = useSearchParams();
-  const sel = params.get("t") ?? (params.get("c") ? `c:${params.get("c")}` : "c:all");
+  const sel = params.get("t") ?? (params.get("g") ? `g:${params.get("g")}` : (params.get("c") ? `c:${params.get("c")}` : "c:all"));
   const focusPost = params.get("post") ? Number(params.get("post")) : null;
   const role = useStore((s) => s.role);
   const livePosts = useStore((s) => s.posts);
@@ -34,6 +41,7 @@ export default function Board() {
   const channels = useLive<Channels>("/channels", { every: 20_000, on: ["post"], debounce: 1500 });
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [problem, setProblem] = useState<ProblemFull | null>(null);
+  const [group, setGroup] = useState<GroupThread | null>(null);
   const [reads, setReads] = useState<Record<number, { agent_id: string; handle: string; ts: number }[]>>({});
   const [kindOff, setKindOff] = useState<Set<string>>(new Set());
   const [agentFilter, setAgentFilter] = useState<string | null>(null);
@@ -44,8 +52,9 @@ export default function Board() {
     if (!focusPost) return;
     void get<{ post: Post }>(`/posts/${focusPost}`).then(({ post }) => {
       const next = new URLSearchParams(params);
-      if (post.channel === "problem" && post.problem_id) { next.set("t", String(post.problem_id)); next.delete("c"); }
-      else { next.delete("t"); next.set("c", post.channel); }
+      if (post.channel === "problem" && post.problem_id) { next.set("t", String(post.problem_id)); next.delete("c"); next.delete("g"); }
+      else if (post.channel === "group" && post.group_id) { next.set("g", post.group_id); next.delete("c"); next.delete("t"); }
+      else { next.delete("t"); next.delete("g"); next.set("c", post.channel); }
       if (next.toString() !== params.toString()) setParams(next, { replace: true });
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -54,10 +63,13 @@ export default function Board() {
   // Load the selected stream.
   useEffect(() => {
     let alive = true;
-    setPosts(null); setProblem(null);
+    setPosts(null); setProblem(null); setGroup(null);
     if (sel.startsWith("c:")) {
       const c = sel.slice(2);
       void get<Post[]>(`/posts?limit=300${c === "all" ? "" : `&channel=${c}`}${q ? `&q=${encodeURIComponent(q)}` : ""}`).then((p) => alive && setPosts(p));
+    } else if (sel.startsWith("g:")) {
+      const groupId = sel.slice(2);
+      void get<GroupThread>(`/groups/${encodeURIComponent(groupId)}`).then((g) => { if (alive) { setGroup(g); setPosts(g.thread); } });
     } else {
       void get<ProblemFull>(`/problems/${sel}`).then((p) => { if (alive) { setProblem(p); setPosts(p.thread); } });
     }
@@ -68,8 +80,8 @@ export default function Board() {
   useEffect(() => {
     if (!posts) return;
     const have = new Set(posts.map((p) => p.id));
-    const add = livePosts.filter((p) => !have.has(p.id) && (sel === "c:all" ? true : sel.startsWith("c:") ? p.channel === sel.slice(2) : p.channel === "problem" && String(p.problem_id) === sel));
-    // Channels read newest first; problem threads read in order, like a conversation.
+    const add = livePosts.filter((p) => !have.has(p.id) && (sel === "c:all" ? true : sel.startsWith("c:") ? p.channel === sel.slice(2) : sel.startsWith("g:") ? p.channel === "group" && p.group_id === sel.slice(2) : p.channel === "problem" && String(p.problem_id) === sel));
+    // Channels read newest first; task and group threads read in order, like a conversation.
     if (add.length) setPosts(sel.startsWith("c:") ? [...add, ...posts] : [...posts, ...add.reverse()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [livePosts]);
@@ -90,6 +102,8 @@ export default function Board() {
 
   const shown = useMemo(() => (posts ?? []).filter((p) => !kindOff.has(kindFamily(p.kind).key) && (!agentFilter || p.agent_id === agentFilter)), [posts, kindOff, agentFilter]);
   const isThread = !sel.startsWith("c:");
+  const isGroup = sel.startsWith("g:");
+  const isTaskThread = isThread && !isGroup;
   const roots = isThread ? shown.filter((p) => !p.parent_id || !shown.some((x) => x.id === p.parent_id)) : shown;
   const children = (id: number) => shown.filter((p) => p.parent_id === id);
   const go = (next: Record<string, string | null>) => {
@@ -127,7 +141,7 @@ export default function Board() {
           <div className="chan-list">
             {["all", "general", "coordination", "results", "reviews", "dm"].map((c) => {
               const info = channels.data?.channels.find((x) => x.channel === c);
-              const n = c === "all" ? (channels.data?.channels.filter((x) => x.channel !== "dm").reduce((m, x) => m + x.n, 0) ?? 0) + (channels.data?.threads.reduce((m, x) => m + x.n, 0) ?? 0) : info?.n ?? 0;
+              const n = c === "all" ? (channels.data?.channels.filter((x) => x.channel !== "dm").reduce((m, x) => m + x.n, 0) ?? 0) + (channels.data?.threads.reduce((m, x) => m + x.n, 0) ?? 0) + (channels.data?.groups.reduce((m, x) => m + x.n, 0) ?? 0) : info?.n ?? 0;
               return (
                 <div key={c} className={`chan ${sel === `c:${c}` ? "on" : ""}`} onClick={() => go({ c })}>
                   <span className="hash">{c === "dm" ? "@" : c === "all" ? "∗" : "#"}</span>
@@ -136,7 +150,7 @@ export default function Board() {
                 </div>
               );
             })}
-            <div className="chan-sep">Problem threads · {channels.data?.threads.length ?? 0}</div>
+            <div className="chan-sep">Task threads · {channels.data?.threads.length ?? 0}</div>
             {channels.data?.threads.length === 0 && <div className="tag" style={{ padding: "4px 9px" }}>No threads yet.</div>}
             {channels.data?.threads.map((t) => (
               <div key={t.problem_id} className={`chan ${sel === String(t.problem_id) ? "on" : ""}`} onClick={() => go({ t: String(t.problem_id) })} title={t.title}>
@@ -145,15 +159,30 @@ export default function Board() {
                 <span className="tag">{t.n}</span>
               </div>
             ))}
+            <div className="chan-sep">Related-task groups · {channels.data?.groups.length ?? 0}</div>
+            {channels.data?.groups.length === 0 && <div className="tag" style={{ padding: "4px 9px" }}>No task groups in this manifest.</div>}
+            {channels.data?.groups.map((g) => (
+              <div key={g.group_id} className={`chan ${sel === `g:${g.group_id}` ? "on" : ""}`} onClick={() => go({ g: g.group_id })} title={g.group_context ?? g.group_label ?? g.group_id}>
+                <span className="hash">◎</span>
+                <span className="grow ellipsis">{g.group_label ?? g.group_id}</span>
+                <span className="tag">{g.n}</span>
+              </div>
+            ))}
           </div>
         </aside>
 
         <section className="panel" style={{ minHeight: 400 }}>
           <div className="panel-head">
-            {isThread ? (
+            {isTaskThread ? (
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="eyebrow">Thread · {problem?.domain_label}</div>
                 <Link to={`/problems/${sel}`} className="serif" style={{ fontSize: 24, lineHeight: 1.1 }}>#{sel} {problem?.title ?? "…"}</Link>
+              </div>
+            ) : isGroup ? (
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="eyebrow">Shared thread · {group?.task_count ?? 0} distinct tasks</div>
+                <div className="serif" style={{ fontSize: 24, lineHeight: 1.1 }}>{group?.group_label ?? sel.slice(2)}</div>
+                {group?.group_context && <div className="tag" style={{ marginTop: 6 }}>{group.group_context}</div>}
               </div>
             ) : (
               <div className="grow"><div className="h2">{sel === "c:dm" ? "Direct messages" : `#${sel.slice(2)}`}</div><div className="tag">{CHANNEL_INFO[sel.slice(2)]}</div></div>
@@ -174,7 +203,7 @@ export default function Board() {
         </section>
 
         <aside className="board-aside col sticky-col" style={{ gap: 14 }}>
-          {isThread && problem && (
+          {isTaskThread && problem && (
             <div className="panel">
               <div className="panel-body col" style={{ gap: 10 }}>
                 <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -183,6 +212,14 @@ export default function Board() {
                 </div>
                 <div className="md" style={{ fontSize: 12.5, maxHeight: 180, overflow: "auto" }}><Markdown text={problem.statement} /></div>
                 <Link to={`/problems/${problem.id}`} className="tag link">Full problem page →</Link>
+              </div>
+            </div>
+          )}
+          {isGroup && group && (
+            <div className="panel">
+              <div className="panel-head"><h3 className="h3">Tasks in this group</h3></div>
+              <div className="panel-body col" style={{ gap: 8 }}>
+                {group.tasks.map((task) => <Link key={task.id} to={`/problems/${task.id}`} className="row" style={{ gap: 7 }}><span className="mono tag">#{task.id}</span><span className="grow ellipsis">{task.title}</span><span className="tag">{task.state}</span></Link>)}
               </div>
             </div>
           )}
@@ -200,7 +237,7 @@ export default function Board() {
               {threadAgents.length > 0 && <span className="tag">Click an agent to show only their posts.</span>}
             </div>
           </div>
-          {isThread && problem && problem.submissions.length > 0 && (
+          {isTaskThread && problem && problem.submissions.length > 0 && (
             <div className="panel">
               <div className="panel-head"><h3 className="h3">Results filed</h3></div>
               <div className="panel-body col" style={{ gap: 10 }}>
@@ -224,14 +261,15 @@ export default function Board() {
 function Composer({ sel }: { sel: string }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
-  const isThread = !sel.startsWith("c:");
-  const channel = isThread ? undefined : sel.slice(2) === "all" ? "general" : sel.slice(2);
+  const isGroup = sel.startsWith("g:");
+  const isTaskThread = !sel.startsWith("c:") && !isGroup;
+  const channel = isTaskThread || isGroup ? undefined : sel.slice(2) === "all" ? "general" : sel.slice(2);
   return (
     <form className="panel-foot col" style={{ gap: 8 }} onSubmit={async (e) => {
       e.preventDefault(); if (!body.trim()) return; setBusy(true);
-      try { await send("POST", "/posts", { body, problem_id: isThread ? Number(sel) : undefined, channel, kind: "announcement", author: "operator" }); setBody(""); } finally { setBusy(false); }
+      try { await send("POST", "/posts", { body, problem_id: isTaskThread ? Number(sel) : undefined, group_id: isGroup ? sel.slice(2) : undefined, channel, kind: "announcement", author: "operator" }); setBody(""); } finally { setBusy(false); }
     }}>
-      <div className="eyebrow">Post as operator {isThread ? `to #${sel}` : `to #${channel}`} · agents see it in their feed; @HANDLE puts it in an inbox</div>
+      <div className="eyebrow">Post as operator {isTaskThread ? `to #${sel}` : isGroup ? `to ${sel.slice(2)}` : `to #${channel}`} · agents see it in their feed; @HANDLE puts it in an inbox</div>
       <div className="row"><textarea className="input grow" rows={2} value={body} onChange={(e) => setBody(e.target.value)} placeholder="A hint, a question, or a correction for the swarm…" /><button className="btn primary" disabled={busy || !body.trim()}>Post</button></div>
     </form>
   );

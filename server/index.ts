@@ -7,6 +7,7 @@ import { sysEvent } from "./bus.js";
 import { api } from "./api.js";
 import { supervisor } from "./runner/supervisor.js";
 import { parseCookies, safeEqual, safeRedirectPath, createRateLimiter } from "./security.js";
+import { expireRemoteWorkers } from "./remote.js";
 
 seedProblems();
 
@@ -91,6 +92,7 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 const server = app.listen(PORT, HOST, () => {
   sysEvent("info", "hub.started", `Hub listening on http://${HOST}:${PORT} (pid ${process.pid})`);
   supervisor.start();
+  setInterval(() => { try { expireRemoteWorkers(); } catch (e) { console.error(e); } }, 20_000).unref();
 });
 server.keepAliveTimeout = 65_000;
 server.on("error", (e) => {

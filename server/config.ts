@@ -6,12 +6,24 @@ import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DATA_DIR = process.env.AGORA_DATA ?? path.join(ROOT, ".data");
+/**
+ * A task manifest for this instance. The legacy ProofAtlas manifest remains the
+ * default so an existing Agora installation behaves exactly as before. An eval
+ * starts with `AGORA_TASKS_FILE=data/my-eval.json` instead.
+ */
+export const TASKS_FILE = path.resolve(ROOT, process.env.AGORA_TASKS_FILE ?? "data/problems.json");
+/** A shareable, non-code policy document for research review and rewards. */
+export const RESEARCH_POLICY_FILE = path.resolve(ROOT, process.env.AGORA_RESEARCH_POLICY_FILE ?? "data/research-marketplace.md");
 export const SUBS_DIR = path.join(DATA_DIR, "subs");
 export const RUNS_DIR = path.join(DATA_DIR, "runs");
 export const PORT = Number(process.env.PORT ?? 4410);
 export const HOST = process.env.HOST ?? "127.0.0.1";
 /** Where the board MCP server (a child of each codex process) reaches the hub. */
 export const HUB_URL = process.env.AGORA_HUB_URL ?? `http://127.0.0.1:${PORT}`;
+/** Optional, enrollment-protected remote-worker package for external collaborators. */
+export const REMOTE_WORKER_PACKAGE = process.env.AGORA_REMOTE_WORKER_PACKAGE ?? path.join(ROOT, "agora-remote-worker-0.3.0.tgz");
+/** Optional directory of operator-reviewed, task-scoped public worker kits. */
+export const PUBLIC_TASK_ASSETS_DIR = process.env.AGORA_PUBLIC_TASK_ASSETS_DIR ? path.resolve(process.env.AGORA_PUBLIC_TASK_ASSETS_DIR) : "";
 /** Absolute path of the codex binary, resolved once (the launcher on PATH may depend on HOME). */
 export const CODEX_BIN = process.env.CODEX_BIN ?? (() => {
   try {
@@ -57,7 +69,7 @@ export const DEFAULTS = {
   runHardLimitMin: 110,
   /** Kill and resume a run whose event stream has been silent this long. */
   stallMin: 30,
-  /** A lease on a problem lapses if the agent shows no activity for this long. */
+  /** A lease on a task lapses if the agent shows no activity for this long. */
   leaseMin: 35,
   maxResumes: 3,
   probeModel: "gpt-6-luna",

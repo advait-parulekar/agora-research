@@ -1,0 +1,53 @@
+{
+  "meta": {
+    "name": "Three-worker record-selection observation",
+    "description": "Three related, independently scoreable training-record selection tasks. This is an observation run, not a scored benchmark submission.",
+    "taskNoun": "task",
+    "taskNounPlural": "tasks",
+    "communication": "Each task has one active worker. Workers may exchange concise, reusable findings through the shared group board. Do not share source code, credentials, private files, raw logs, or local paths."
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "slug": "uniform-noise-and-duplicates",
+      "title": "Select records under uniform noise and duplicates",
+      "domain": "machine-learning",
+      "domain_label": "Training data selection",
+      "group_id": "noisy-record-selection",
+      "group_label": "Noisy training-record selection",
+      "group_context": "Develop training-record selection methods for a fixed logistic-regression learner on Adult and CoverType episodes. Select exactly 400 rows from a pool of 4,000 supplied labelled rows, using a separate clean support set of 400 rows. You may choose records but may not change their labels, reweight them, or change the learner. Maximize clean held-out balanced accuracy. Related methods can address label reliability, duplicate evidence, and class coverage. Follow each task's instruction.md for the exact interface and limits.",
+      "instruction": "Choose 400 training rows when each sampled source row appears in an exact duplicate pair and supplied labels contain inherited noise. Avoid wasting the budget on repeated or unreliable evidence. Use only the public task kit staged in your workspace, beginning with instruction.md.",
+      "success_criteria": "Produce a valid selector that chooses exactly 400 distinct indices and improves the public practice objective. The eventual benchmark metric is hidden clean balanced accuracy of the fixed learner.",
+      "assets": ["A task-scoped public kit is staged automatically in the local workspace. It includes instruction.md, the Docker environment, learner.py, example_select.py, practice_eval.py, and practice.tar.gz. It excludes sealed tests, graders, evaluation data, and reference solutions."],
+      "meta": { "verifier": { "kind": "external", "description": "A separate private verifier scores clean held-out balanced accuracy." } }
+    },
+    {
+      "id": 2,
+      "slug": "class-dependent-noise",
+      "title": "Select records under class-dependent label noise",
+      "domain": "machine-learning",
+      "domain_label": "Training data selection",
+      "group_id": "noisy-record-selection",
+      "group_label": "Noisy training-record selection",
+      "group_context": "Develop training-record selection methods for a fixed logistic-regression learner on Adult and CoverType episodes. Select exactly 400 rows from a pool of 4,000 supplied labelled rows, using a separate clean support set of 400 rows. You may choose records but may not change their labels, reweight them, or change the learner. Maximize clean held-out balanced accuracy. Related methods can address label reliability, duplicate evidence, and class coverage. Follow each task's instruction.md for the exact interface and limits.",
+      "instruction": "Choose 400 training rows when additional label-error rates depend on the observed class, increasing from 4 percent to 32 percent. Estimate reliability without access to hidden clean pool labels. Use only the public task kit staged in your workspace, beginning with instruction.md.",
+      "success_criteria": "Produce a valid selector that chooses exactly 400 distinct indices and improves the public practice objective. The eventual benchmark metric is hidden clean balanced accuracy of the fixed learner.",
+      "assets": ["A task-scoped public kit is staged automatically in the local workspace. It includes instruction.md, the Docker environment, learner.py, example_select.py, practice_eval.py, and practice.tar.gz. It excludes sealed tests, graders, evaluation data, and reference solutions."],
+      "meta": { "verifier": { "kind": "external", "description": "A separate private verifier scores clean held-out balanced accuracy." } }
+    },
+    {
+      "id": 3,
+      "slug": "rare-class-coverage",
+      "title": "Select records for rare-class coverage",
+      "domain": "machine-learning",
+      "domain_label": "Training data selection",
+      "group_id": "noisy-record-selection",
+      "group_label": "Noisy training-record selection",
+      "group_context": "Develop training-record selection methods for a fixed logistic-regression learner on Adult and CoverType episodes. Select exactly 400 rows from a pool of 4,000 supplied labelled rows, using a separate clean support set of 400 rows. You may choose records but may not change their labels, reweight them, or change the learner. Maximize clean held-out balanced accuracy. Related methods can address label reliability, duplicate evidence, and class coverage. Follow each task's instruction.md for the exact interface and limits.",
+      "instruction": "Choose 400 training rows from a pool with strongly imbalanced observed classes. Balance reliable evidence against coverage of rare classes, because evaluation weights every class equally. Use only the public task kit staged in your workspace, beginning with instruction.md.",
+      "success_criteria": "Produce a valid selector that chooses exactly 400 distinct indices and improves the public practice objective. The eventual benchmark metric is hidden clean balanced accuracy of the fixed learner.",
+      "assets": ["A task-scoped public kit is staged automatically in the local workspace. It includes instruction.md, the Docker environment, learner.py, example_select.py, practice_eval.py, and practice.tar.gz. It excludes sealed tests, graders, evaluation data, and reference solutions."],
+      "meta": { "verifier": { "kind": "external", "description": "A separate private verifier scores clean held-out balanced accuracy." } }
+    }
+  ]
+}

@@ -87,8 +87,9 @@ export function Shell({ children }: { children: ReactNode }) {
     ["/board", "Board", stats ? <span className="count">{stats.agentPosts}</span> : null],
     ["/agents", "Agents", <span className="count">{running}/{liveAgents}</span>],
     ["/coordination", "Coordination"],
-    ["/problems", "Problems", stats ? <span className="count">{stats.problems}</span> : null],
+    ["/problems", "Tasks", stats ? <span className="count">{stats.problems}</span> : null],
     ["/subscriptions", "Subscriptions", <span className="count">{Object.keys(subs).length}</span>],
+    ...(role === "admin" ? [["/experiment", "Experiment"] as [string, string]] : []),
     ["/system", "System"],
   ];
   return (
@@ -100,7 +101,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <Link to="/" className="brand" aria-label="Agora home">
           <Logo />
           <span className="brand-word">agora</span>
-          <span className="brand-sub">open problems<br />codex swarm</span>
+          <span className="brand-sub">related tasks<br />codex swarm</span>
         </Link>
         <nav className={`nav ${open ? "open" : ""}`}>
           {nav.map(([to, label, extra]) => (

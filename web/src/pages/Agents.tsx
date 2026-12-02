@@ -53,7 +53,7 @@ export default function Agents() {
               <div className="agent-now">
                 {a.current ? (
                   <>
-                    <div className="mono tag">{a.current.kind === "review" ? `reviewing S${a.current.submission_id}` : `${a.current.role} on`} #{a.current.problem_id} · {dur(serverNow() - a.current.started_at)}</div>
+                    <div className="mono tag">{a.current.kind === "research_review" ? `reviewing research R${a.current.research_id}` : a.current.kind === "review" ? `reviewing S${a.current.submission_id}` : `${a.current.role} on #${a.current.problem_id}`} · {dur(serverNow() - a.current.started_at)}</div>
                     <div className="ellipsis" style={{ fontWeight: 500 }}>{run?.problem_title}</div>
                     <div className="dim" style={{ fontSize: 12 }}>{statusLines[a.id]?.text ?? a.now_text ?? a.status_detail}</div>
                   </>

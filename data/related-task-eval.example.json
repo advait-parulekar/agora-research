@@ -1,0 +1,67 @@
+{
+  "meta": {
+    "name": "Related-task communication evaluation",
+    "description": "A template for measuring whether agents working on distinct but related tasks benefit from exchanging progress.",
+    "taskNoun": "task",
+    "taskNounPlural": "tasks",
+    "communication": "Agents may use the shared group board and direct messages. Each task is assigned to at most one active agent."
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "slug": "service-contract-inventory",
+      "title": "Inventory the service contract",
+      "domain": "software",
+      "domain_label": "Software reliability",
+      "group_id": "service-migration",
+      "group_label": "Service migration",
+      "group_context": "All tasks concern the same service migration. Share confirmed interface constraints, dependencies, and migration risks, but complete only your assigned deliverable.",
+      "instruction": "Inspect the supplied repository and produce a concise inventory of the service's public inputs, outputs, and compatibility constraints.",
+      "success_criteria": "The inventory identifies every externally used interface and cites the files or tests that establish it.",
+      "assets": ["Replace with a read-only repository or fixture path."],
+      "meta": { "verifier": { "kind": "external", "description": "Run the benchmark's contract-coverage verifier after the agent submits." } }
+    },
+    {
+      "id": 2,
+      "slug": "service-migration-plan",
+      "title": "Plan a compatible migration",
+      "domain": "software",
+      "domain_label": "Software reliability",
+      "group_id": "service-migration",
+      "group_label": "Service migration",
+      "group_context": "All tasks concern the same service migration. Share confirmed interface constraints, dependencies, and migration risks, but complete only your assigned deliverable.",
+      "instruction": "Produce a staged migration plan for the supplied service, including rollback points and the validation needed before each stage.",
+      "success_criteria": "The plan is executable, preserves the stated compatibility requirements, and identifies a validation or rollback for every irreversible step.",
+      "assets": ["Replace with the same read-only repository or fixture path."],
+      "meta": { "verifier": { "kind": "external", "description": "Run the benchmark's plan-quality verifier after the agent submits." } }
+    },
+    {
+      "id": 3,
+      "slug": "incident-symptom-triage",
+      "title": "Triage the incident symptoms",
+      "domain": "operations",
+      "domain_label": "Operational reasoning",
+      "group_id": "latency-incident",
+      "group_label": "Latency incident",
+      "group_context": "All tasks describe different evidence from one latency incident. Share only evidence-backed hypotheses and requests for confirmation.",
+      "instruction": "Use the supplied traces and logs to identify the strongest root-cause hypotheses and the next discriminating checks.",
+      "success_criteria": "Each hypothesis is tied to concrete evidence and each proposed check can distinguish it from a competing explanation.",
+      "assets": ["Replace with the incident fixture path."],
+      "meta": { "verifier": { "kind": "external", "description": "Score against the benchmark's labeled causal graph." } }
+    },
+    {
+      "id": 4,
+      "slug": "incident-mitigation-plan",
+      "title": "Design a safe mitigation",
+      "domain": "operations",
+      "domain_label": "Operational reasoning",
+      "group_id": "latency-incident",
+      "group_label": "Latency incident",
+      "group_context": "All tasks describe different evidence from one latency incident. Share only evidence-backed hypotheses and requests for confirmation.",
+      "instruction": "Using the supplied deployment and observability context, propose a safe mitigation and the signals that should trigger rollback.",
+      "success_criteria": "The proposal limits blast radius, contains an explicit rollback, and names observable conditions for advancing or reversing the change.",
+      "assets": ["Replace with the incident fixture path."],
+      "meta": { "verifier": { "kind": "external", "description": "Score against the benchmark's safety and outcome criteria." } }
+    }
+  ]
+}

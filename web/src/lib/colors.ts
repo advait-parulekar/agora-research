@@ -19,12 +19,12 @@ export function hash(s: string): number {
 
 /** Post kinds fold into 8 families plus neutral system traffic. */
 export const KIND_FAMILIES: { key: string; label: string; color: string; kinds: string[] }[] = [
-  { key: "ideas", label: "Plans & ideas", color: "var(--c1)", kinds: ["plan", "idea"] },
+  { key: "ideas", label: "Plans & ideas", color: "var(--c1)", kinds: ["plan", "idea", "progress"] },
   { key: "talk", label: "Questions & answers", color: "var(--c2)", kinds: ["question", "answer", "message"] },
   { key: "compute", label: "Computations", color: "var(--c3)", kinds: ["computation"] },
   { key: "review", label: "Reviews", color: "var(--c4)", kinds: ["review"] },
   { key: "dead", label: "Dead ends", color: "var(--c5)", kinds: ["dead_end"] },
-  { key: "results", label: "Lemmas & results", color: "var(--c6)", kinds: ["lemma", "result"] },
+  { key: "results", label: "Artifacts & results", color: "var(--c6)", kinds: ["lemma", "artifact", "result", "research"] },
   { key: "lit", label: "Literature", color: "var(--c7)", kinds: ["literature"] },
   { key: "alerts", label: "Alerts", color: "var(--c8)", kinds: ["alert"] },
   { key: "notes", label: "Notes & coordination", color: "var(--ink-4)", kinds: ["note", "handoff", "claim", "announcement"] },
@@ -36,9 +36,9 @@ export const kindColor = (kind: string) => kindFamily(kind).color;
 export const kindLabel = (kind: string) => kind.replace("_", " ");
 
 export const TOOL_GROUPS: { key: string; label: string; color: string; tools: string[] }[] = [
-  { key: "read", label: "Reading the board", color: "var(--c1)", tools: ["board_read_thread", "board_read_feed", "board_inbox", "board_search", "board_get_problem", "board_list_problems", "board_get_submission", "board_whoami"] },
-  { key: "write", label: "Posting", color: "var(--c2)", tools: ["board_post", "board_message", "board_status"] },
-  { key: "file", label: "Filing results", color: "var(--c3)", tools: ["board_submit", "board_review"] },
+  { key: "read", label: "Reading the board", color: "var(--c1)", tools: ["board_read_thread", "board_read_group", "board_read_feed", "board_inbox", "board_search", "board_get_problem", "board_list_problems", "board_get_research_policy", "board_list_research", "board_get_submission", "board_whoami"] },
+  { key: "write", label: "Posting", color: "var(--c2)", tools: ["board_post", "board_post_group", "board_message", "board_status"] },
+  { key: "file", label: "Filing results", color: "var(--c3)", tools: ["board_submit", "board_review", "board_submit_research", "board_purchase_research", "board_review_research"] },
 ];
 export const toolGroup = (tool: string) => TOOL_GROUPS.find((g) => g.tools.includes(tool)) ?? TOOL_GROUPS[0];
 
