@@ -155,7 +155,7 @@ export default function AgentDetail() {
           {run && (
             <div className="panel-head" style={{ gap: 12 }}>
               <div className="grow" style={{ minWidth: 0 }}>
-                <div className="eyebrow">Session {run.id} · {run.kind === "review" ? `review of S${run.submission_id}` : run.role} · segment {run.segment}</div>
+                <div className="eyebrow">Session {run.id} · {run.kind === "research_review" ? `research review R${run.research_id}` : run.kind === "review" ? `review of S${run.submission_id}` : run.role} · segment {run.segment}</div>
                 <Link to={`/problems/${run.problem_id}`} style={{ fontWeight: 600 }}>#{run.problem_id} {run.problem_title}</Link>
               </div>
               <Status tone={runTone(run.state)} label={`${run.state}${run.outcome ? ` → ${run.outcome}` : ""}`} />
@@ -177,7 +177,7 @@ export default function AgentDetail() {
                     <tr key={r.id} className="click" style={r.id === runId ? { background: "var(--signal-wash)" } : undefined} onClick={() => { setParams({ run: r.id }); setTab("transcript"); }}>
                       <td className="mono tag">{clock(r.started_at)}</td>
                       <td style={{ maxWidth: 320 }} className="ellipsis">#{r.problem_id} {r.problem_title}</td>
-                      <td className="mono tag">{r.kind === "review" ? `review S${r.submission_id}` : r.role}</td>
+                      <td className="mono tag">{r.kind === "research_review" ? `research review R${r.research_id}` : r.kind === "review" ? `review S${r.submission_id}` : r.role}</td>
                       <td><Status tone={runTone(r.state)} label={`${r.state}${r.outcome ? ` → ${r.outcome}` : ""}`} /></td>
                       <td className="r num mono">{dur((r.ended_at ?? serverNow()) - r.started_at)}</td>
                       <td className="r num mono">{compact(r.tokens.in + r.tokens.out)}</td>

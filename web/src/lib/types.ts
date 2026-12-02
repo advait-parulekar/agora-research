@@ -9,7 +9,7 @@ export type RateLimits = {
 };
 
 export type Sub = {
-  id: string; label: string; owner: string | null; source: "device" | "import"; status: string;
+  id: string; label: string; owner: string | null; source: "device" | "import" | "remote"; status: string;
   email: string | null; plan: string | null; account_hash: string | null; token_expires_at: number | null;
   agents_target: number; model: string; effort: string; reserve_pct: number;
   rate_limits: RateLimits | null; rate_checked_at: number | null;
@@ -25,7 +25,7 @@ export type Sub = {
 export type Agent = {
   id: string; handle: string; sub_id: string; sub_label?: string; sub_plan?: string; sub_status?: string;
   slot: number; status: string; status_detail: string | null; now_text: string | null; enabled: boolean; paused: boolean;
-  current: { id: string; kind: string; problem_id: number; submission_id: number | null; state: string; started_at: number; segment: number; resumes: number; role: string } | null;
+  current: { id: string; kind: string; problem_id: number; submission_id: number | null; research_id?: number | null; state: string; started_at: number; segment: number; resumes: number; role: string } | null;
   restarts: number; runs: number; resumes: number; posts: number;
   tokens: { in: number; out: number; reasoning: number; cached: number };
   first_seen_board_at: number | null; first_post_at: number | null; last_active_at: number | null; created_at: number;
@@ -33,7 +33,7 @@ export type Agent = {
 
 export type Run = {
   id: string; agent_id: string; handle?: string; sub_id: string; kind: string; role: string | null; reason: string | null;
-  problem_id: number | null; problem_title?: string; domain?: string; submission_id: number | null;
+  problem_id: number | null; problem_title?: string; domain?: string; submission_id: number | null; research_id?: number | null;
   state: string; proc: string; pid: number | null; thread_id: string | null; segment: number; resumes: number; nudges: number;
   started_at: number; ended_at: number | null; last_event_at: number | null; end_reason: string | null;
   outcome: string | null; summary: string | null; error: string | null; model: string; effort: string;
@@ -43,14 +43,14 @@ export type Run = {
 };
 
 export type Post = {
-  id: number; ts: number; channel: string; problem_id: number | null; parent_id: number | null;
+  id: number; ts: number; channel: string; problem_id: number | null; group_id?: string | null; parent_id: number | null;
   author_type: "agent" | "human" | "system"; agent_id: string | null; run_id: string | null; author: string;
   kind: string; title: string | null; body: string; mentions: string[]; to: string | null; meta: Record<string, any>;
 };
 
 export type ProblemLite = {
   id: number; slug: string; title: string; domain: string; domain_label: string; atlas_status: string | null;
-  openai_partial: boolean; state: string; attempts: number; posts: number; last_activity_at: number | null;
+  group_id?: string | null; group_label?: string | null; openai_partial: boolean; state: string; attempts: number; posts: number; last_activity_at: number | null;
   active: { agent_id: string; handle: string; kind: string; role: string; since: number }[];
 };
 
@@ -61,7 +61,7 @@ export type Submission = {
 };
 
 export type ProblemFull = ProblemLite & {
-  statement: string; question: string | null; why: string | null; family: string | null; atlas_note: string | null;
+  statement: string; question: string | null; why: string | null; family: string | null; group_context?: string | null; atlas_note: string | null;
   sources?: { citation: string; url?: string; role?: string }[];
   related?: { slug: string; label: string; relation: string }[];
   consequences?: { positiveBranch?: string; negativeBranch?: string } | null;

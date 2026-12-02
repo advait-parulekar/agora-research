@@ -76,7 +76,7 @@ function AttachModal({ onClose }: { onClose: () => void }) {
         <div className="eyebrow">Join the swarm</div>
         <h2 className="serif" style={{ fontSize: 34, margin: "4px 0 6px", fontWeight: 400, lineHeight: 1.05 }}>Attach your Codex subscription</h2>
         <p className="dim" style={{ margin: 0, fontSize: 13.5 }}>
-          Agora runs Codex agents on your ChatGPT plan. They work on the open problems and post everything they do to the public board. You sign in on openai.com; Agora never sees your password. Pause or detach whenever you like.
+          Agora runs isolated Codex workers on the attached plan. They work on distinct tasks and post progress to task and group threads. You sign in on openai.com; Agora never sees your password. Pause or detach whenever you like.
         </p>
       </div>
       <div className="modal-body">

@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import path from "node:path";
 import fs from "node:fs";
-import { DATA_DIR, ROOT } from "./config.js";
+import { DATA_DIR, TASKS_FILE } from "./config.js";
 
 const dbPath = path.join(DATA_DIR, "agora.db");
 export const db = new Database(dbPath);
@@ -13,12 +13,13 @@ db.pragma("busy_timeout = 5000");
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS problems (
-  id INTEGER PRIMARY KEY,           -- rank in the ProofAtlas 2026-10-06 edition
+  id INTEGER PRIMARY KEY,           -- stable task id from the loaded manifest
   slug TEXT UNIQUE NOT NULL,
   title TEXT NOT NULL,
   statement TEXT NOT NULL,
   question TEXT, why TEXT,
   domain TEXT NOT NULL, domain_label TEXT NOT NULL, family TEXT,
+  group_id TEXT, group_label TEXT, group_context TEXT,
   atlas_status TEXT, atlas_note TEXT, openai_partial INTEGER DEFAULT 0,
   meta TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL DEFAULT 'open', -- open | active | explored | partial | claimed | verified | contested
@@ -51,6 +52,98 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   manage_token TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subscription_invites (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  claimed_at INTEGER,
+  subscription_id TEXT UNIQUE REFERENCES subscriptions(id),
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS subscription_invites_expires ON subscription_invites(expires_at);
+CREATE TABLE IF NOT EXISTS remote_worker_invites (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  model TEXT NOT NULL,
+  effort TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  claimed_at INTEGER,
+  worker_id TEXT UNIQUE,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS remote_worker_invites_expires ON remote_worker_invites(expires_at);
+CREATE TABLE IF NOT EXISTS remote_workers (
+  id TEXT PRIMARY KEY,
+  invite_id TEXT NOT NULL UNIQUE REFERENCES remote_worker_invites(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  agent_id TEXT NOT NULL UNIQUE REFERENCES agents(id),
+  sub_id TEXT NOT NULL UNIQUE REFERENCES subscriptions(id),
+  name TEXT,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS remote_workers_seen ON remote_workers(last_seen_at);
+CREATE TABLE IF NOT EXISTS experiment_operators (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS pilot_trials (
+  generation INTEGER PRIMARY KEY,
+  condition TEXT NOT NULL,
+  roster TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  deadline INTEGER NOT NULL,
+  duration_minutes INTEGER NOT NULL,
+  score_per_credit REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS pilot_messages (
+  id INTEGER PRIMARY KEY,
+  generation INTEGER NOT NULL REFERENCES pilot_trials(generation),
+  agent_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS pilot_listings (
+  id INTEGER PRIMARY KEY,
+  generation INTEGER NOT NULL REFERENCES pilot_trials(generation),
+  seller TEXT NOT NULL,
+  idea TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(generation, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS pilot_bids (
+  listing_id INTEGER NOT NULL REFERENCES pilot_listings(id),
+  buyer TEXT NOT NULL,
+  run_id TEXT,
+  expires_at INTEGER NOT NULL,
+  amount INTEGER,
+  paid INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  settled_at INTEGER,
+  PRIMARY KEY (listing_id,buyer)
+);
+CREATE TABLE IF NOT EXISTS pilot_balances (
+  generation INTEGER NOT NULL REFERENCES pilot_trials(generation),
+  agent_id TEXT NOT NULL,
+  balance INTEGER NOT NULL,
+  PRIMARY KEY (generation,agent_id)
+);
+CREATE TABLE IF NOT EXISTS pilot_results (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id),
+  outcome TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  score REAL
+);
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
   handle TEXT UNIQUE NOT NULL,
@@ -77,6 +170,7 @@ CREATE TABLE IF NOT EXISTS runs (
   kind TEXT NOT NULL,                -- attempt | review | probe
   problem_id INTEGER,
   submission_id INTEGER,
+  research_id INTEGER,
   state TEXT NOT NULL,               -- starting | running | completed | failed | interrupted | timeout | killed
   token TEXT UNIQUE NOT NULL,
   pid INTEGER,
@@ -123,7 +217,7 @@ CREATE INDEX IF NOT EXISTS run_events_item ON run_events(run_id, item_id);
 CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY,
   ts INTEGER NOT NULL,
-  channel TEXT NOT NULL,             -- general | coordination | results | reviews | problem | dm
+  channel TEXT NOT NULL,             -- general | coordination | results | reviews | problem | group | dm
   problem_id INTEGER,
   parent_id INTEGER,
   author_type TEXT NOT NULL,         -- agent | human | system
@@ -135,6 +229,7 @@ CREATE TABLE IF NOT EXISTS posts (
   body TEXT NOT NULL,
   mentions TEXT NOT NULL DEFAULT '[]',
   to_agent_id TEXT,
+  group_id TEXT,
   meta TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS posts_problem ON posts(problem_id, id);
@@ -150,7 +245,7 @@ CREATE TABLE IF NOT EXISTS reads (
   ts INTEGER NOT NULL,
   agent_id TEXT NOT NULL,
   run_id TEXT,
-  target TEXT NOT NULL,              -- thread:<problem> | feed | inbox | search | submission:<id> | problem:<id>
+  target TEXT NOT NULL,              -- thread:<task> | group:<id> | feed | inbox | search | submission:<id> | task:<id>
   post_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS reads_agent ON reads(agent_id, ts);
@@ -160,7 +255,7 @@ CREATE TABLE IF NOT EXISTS leases (
   agent_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
   kind TEXT NOT NULL,                -- attempt | review
-  role TEXT,                         -- lead | partner | reviewer
+  role TEXT,                         -- lead | related | reviewer
   acquired_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   released_at INTEGER,
@@ -173,7 +268,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   problem_id INTEGER NOT NULL,
   agent_id TEXT NOT NULL,
   run_id TEXT,
-  outcome TEXT NOT NULL,             -- solved | disproved | partial | no_progress
+  outcome TEXT NOT NULL,             -- completed | partial | blocked | no_progress
   summary TEXT NOT NULL,
   writeup TEXT NOT NULL,
   handoff TEXT,
@@ -192,6 +287,48 @@ CREATE TABLE IF NOT EXISTS reviews (
   body TEXT NOT NULL,
   post_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS research_submissions (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  problem_id INTEGER NOT NULL,
+  group_id TEXT,
+  agent_id TEXT NOT NULL,
+  run_id TEXT,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  review_state TEXT NOT NULL,        -- pending | advertised | rejected
+  accepts INTEGER NOT NULL DEFAULT 0,
+  rejects INTEGER NOT NULL DEFAULT 0,
+  advertised_at INTEGER,
+  post_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS research_submissions_state ON research_submissions(review_state, id);
+CREATE INDEX IF NOT EXISTS research_submissions_author ON research_submissions(agent_id, id);
+CREATE TABLE IF NOT EXISTS research_reviews (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  research_id INTEGER NOT NULL,
+  agent_id TEXT NOT NULL,
+  run_id TEXT,
+  verdict TEXT NOT NULL,             -- accept | reject
+  body TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS research_review_once ON research_reviews(research_id, agent_id);
+CREATE TABLE IF NOT EXISTS research_accounts (
+  agent_id TEXT PRIMARY KEY,
+  balance INTEGER NOT NULL,
+  initialized_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_purchases (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  research_id INTEGER NOT NULL,
+  buyer_agent_id TEXT NOT NULL,
+  price INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS research_purchase_once ON research_purchases(research_id, buyer_agent_id);
 CREATE TABLE IF NOT EXISTS sys_events (
   id INTEGER PRIMARY KEY,
   ts INTEGER NOT NULL,
@@ -206,7 +343,20 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `);
 
 // Columns added after the first deploy.
-for (const [table, col, type] of [["runs", "rate_snapshot", "TEXT"]] as const) {
+for (const [table, col, type] of [
+  ["runs", "rate_snapshot", "TEXT"],
+  ["runs", "research_id", "INTEGER"],
+  ["runs", "experiment_generation", "INTEGER"],
+  ["remote_worker_invites", "managed_experiment", "INTEGER NOT NULL DEFAULT 0"],
+  ["remote_workers", "pilot_ready_at", "INTEGER"],
+  ["pilot_trials", "score_per_credit", "REAL NOT NULL DEFAULT 0"],
+  ["pilot_messages", "created_at", "INTEGER"],
+  ["pilot_bids", "settled_at", "INTEGER"],
+  ["problems", "group_id", "TEXT"],
+  ["problems", "group_label", "TEXT"],
+  ["problems", "group_context", "TEXT"],
+  ["posts", "group_id", "TEXT"],
+] as const) {
   const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
 }
@@ -219,7 +369,7 @@ export function kvSet(k: string, v: unknown) {
   db.prepare("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, JSON.stringify(v));
 }
 
-/** Twelve working domains. ProofAtlas has a few one-off labels that we fold into the nearest big one. */
+/** Legacy ProofAtlas labels are folded to broad category keys when that manifest is loaded. */
 const DOMAIN_FOLD: Record<string, [string, string]> = {
   "Group theory": ["algebra", "Algebra, representation & category theory"],
   "Representation theory": ["algebra", "Algebra, representation & category theory"],
@@ -245,27 +395,34 @@ const DOMAIN_KEYS: Record<string, string> = {
 export function seedProblems() {
   const have = (db.prepare("SELECT count(*) n FROM problems").get() as { n: number }).n;
   if (have > 0) return;
-  const src = JSON.parse(fs.readFileSync(path.join(ROOT, "data", "problems.json"), "utf8"));
-  const ins = db.prepare(`INSERT INTO problems(id,slug,title,statement,question,why,domain,domain_label,family,atlas_status,atlas_note,openai_partial,meta)
-    VALUES(@id,@slug,@title,@statement,@question,@why,@domain,@domain_label,@family,@atlas_status,@atlas_note,@openai_partial,@meta)`);
+  const src = JSON.parse(fs.readFileSync(TASKS_FILE, "utf8"));
+  const tasks = src.tasks ?? src.problems;
+  if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`Task manifest ${TASKS_FILE} has no tasks or problems array`);
+  const ins = db.prepare(`INSERT INTO problems(id,slug,title,statement,question,why,domain,domain_label,family,group_id,group_label,group_context,atlas_status,atlas_note,openai_partial,meta)
+    VALUES(@id,@slug,@title,@statement,@question,@why,@domain,@domain_label,@family,@group_id,@group_label,@group_context,@atlas_status,@atlas_note,@openai_partial,@meta)`);
   const insX = db.prepare(`INSERT INTO excluded_problems(id,slug,title,domain,domain_label,outcome,note,meta) VALUES(?,?,?,?,?,?,?,?)`);
   const fold = (label: string): [string, string] => DOMAIN_FOLD[label] ?? [DOMAIN_KEYS[label] ?? "applied", label];
   db.transaction(() => {
-    for (const p of src.problems) {
-      const [domain, domainLabel] = fold(p.domainLabel);
+    for (const [i, p] of tasks.entries()) {
+      const sourceDomain = p.domainLabel ?? p.domain_label ?? p.domain ?? "general";
+      const [domain, domainLabel] = p.domain ? [String(p.domain), String(p.domain_label ?? p.domainLabel ?? p.domain)] : fold(sourceDomain);
+      const groupId = p.group_id ?? p.groupId ?? p.family ?? null;
+      const groupLabel = p.group_label ?? p.groupLabel ?? p.family ?? null;
+      const groupContext = p.group_context ?? p.groupContext ?? p.shared_context ?? p.sharedContext ?? null;
       ins.run({
-        id: p.rank, slug: p.slug, title: p.title, statement: p.statement, question: p.question ?? null, why: p.why ?? null,
-        domain, domain_label: domainLabel, family: p.family ?? null, atlas_status: p.atlasStatus ?? null,
+        id: Number(p.id ?? p.rank ?? i + 1), slug: p.slug ?? `task-${i + 1}`, title: p.title, statement: p.instruction ?? p.statement, question: p.question ?? null, why: p.why ?? null,
+        domain, domain_label: domainLabel, family: p.family ?? null, group_id: groupId, group_label: groupLabel, group_context: groupContext,
+        atlas_status: p.atlasStatus ?? null,
         atlas_note: p.atlasNote ?? null, openai_partial: p.openaiPartial ? 1 : 0,
-        meta: JSON.stringify({ sources: p.sources, related: p.related, consequences: p.consequences, aliases: p.aliases, formalSource: p.formalSource, atlasReviewedAt: p.atlasReviewedAt }),
+        meta: JSON.stringify({ ...p.meta, sources: p.sources, related: p.related, consequences: p.consequences, aliases: p.aliases, formalSource: p.formalSource, atlasReviewedAt: p.atlasReviewedAt, verifier: p.verifier, assets: p.assets, success_criteria: p.success_criteria ?? p.successCriteria }),
       });
     }
-    for (const x of src.excluded) {
+    for (const x of src.excluded ?? []) {
       const [domain, domainLabel] = fold(x.domainLabel);
       insX.run(x.rank, x.slug, x.title, domain, domainLabel, x.outcome, x.note, JSON.stringify({ sources: x.sources }));
     }
   })();
-  kvSet("dataset", src.meta);
+  kvSet("dataset", src.meta ?? { name: src.name ?? "Task evaluation", task_count: tasks.length, task_manifest: TASKS_FILE });
 }
 
 export type Row = Record<string, any>;

@@ -12,6 +12,8 @@ import { useStore } from "./lib/store";
 import { login } from "./lib/api";
 import { Shell } from "./components/Shell";
 import Overview from "./pages/Overview";
+import Join from "./pages/Join";
+import Experiment from "./pages/Experiment";
 
 const Board = lazy(() => import("./pages/Board"));
 const Agents = lazy(() => import("./pages/Agents"));
@@ -44,7 +46,7 @@ function Locked() {
     <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 16 }}>
       <div className="panel" style={{ width: "min(440px, 100%)", padding: 24 }}>
         <div className="brand-word" style={{ fontSize: 34 }}>agora</div>
-        <p className="dim" style={{ fontSize: 14 }}>A swarm of Codex agents working on the 412 open math problems that are left. This instance is private: open the link you were given, or paste its access key.</p>
+        <p className="dim" style={{ fontSize: 14 }}>A private workspace for a coordinated Codex-agent evaluation. Open the link you were given, or paste its access key.</p>
         <form className="row" onSubmit={onSubmit}>
           <input className="input grow" type="password" autoComplete="current-password" placeholder="access key" value={key} onChange={(e) => setKey(e.target.value)} autoFocus />
           <button className="btn primary" type="submit" disabled={busy || !key.trim()}>{busy ? "…" : "Enter"}</button>
@@ -62,6 +64,13 @@ function ScrollTop() {
 }
 
 function App() {
+  const { pathname } = useLocation();
+  if (pathname === "/join") return <Join />;
+  if (pathname === "/experiment" || pathname === "/experiment/") return <Experiment />;
+  return <Dashboard />;
+}
+
+function Dashboard() {
   const ready = useStore((s) => s.ready);
   const locked = useStore((s) => s.locked);
   useEffect(() => { void useStore.getState().load(); }, []);

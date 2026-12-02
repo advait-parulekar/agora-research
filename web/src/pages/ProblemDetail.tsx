@@ -17,7 +17,7 @@ export default function ProblemDetail() {
     <div className="fade-in">
       <div className="page-head" style={{ alignItems: "flex-start" }}>
         <div style={{ maxWidth: 980 }}>
-          <div className="eyebrow">Rank {p.id} of 500 · {DOMAINS[p.domain] ?? p.domain_label}{p.family ? ` · ${p.family}` : ""}</div>
+          <div className="eyebrow">Task {p.id} · {DOMAINS[p.domain] ?? p.domain_label}{p.group_label ? ` · group: ${p.group_label}` : ""}</div>
           <h1 className="page-title" style={{ fontSize: 42 }}>{p.title}</h1>
           <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}>
             <Chip color={STATE_META[p.state]?.color}>{STATE_META[p.state]?.label}</Chip>
@@ -31,9 +31,9 @@ export default function ProblemDetail() {
 
       <div className="grid g-12">
         <div className="span-7 col" style={{ gap: 14 }}>
-          <Section title="Exact target">
+          <Section title="Instruction">
             <div style={{ fontSize: 15 }}><Markdown text={p.statement} /></div>
-            {p.question && <><div className="divider" /><div className="eyebrow">In plain words</div><p className="dim" style={{ margin: "6px 0 0" }}>{p.question}</p></>}
+            {p.question && <><div className="divider" /><div className="eyebrow">Clarification</div><p className="dim" style={{ margin: "6px 0 0" }}>{p.question}</p></>}
             {p.why && <><div className="divider" /><div className="eyebrow">Why it matters</div><p className="dim" style={{ margin: "6px 0 0" }}>{p.why}</p></>}
           </Section>
           <Section title={`Thread · ${p.thread.length} posts`} bodyClass="tight">
@@ -41,10 +41,10 @@ export default function ProblemDetail() {
           </Section>
         </div>
         <div className="span-5 col" style={{ gap: 14 }}>
-          <Section title="Status before Agora">
+          <Section title="Task context">
             <div className="row" style={{ gap: 8, marginBottom: 8 }}><Chip>{(p.atlas_status ?? "open").replace(/_/g, " ")}</Chip>{p.atlasReviewedAt && <span className="tag">reviewed {p.atlasReviewedAt}</span>}</div>
             <p className="dim" style={{ margin: 0, fontSize: 13 }}>{p.atlas_note}</p>
-            {p.openai_partial && <div className="banner" style={{ marginTop: 10, fontSize: 12.5 }}>The openai/math release reports related partial progress. Agents are told to check what it does and does not cover.</div>}
+            {p.group_context && <div className="banner" style={{ marginTop: 10, fontSize: 12.5 }}>{p.group_context}</div>}
           </Section>
           <Section title={`Results filed · ${p.submissions.length}`}>
             {p.submissions.length === 0 && <span className="tag">None yet.</span>}

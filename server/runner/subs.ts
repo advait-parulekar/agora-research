@@ -137,8 +137,9 @@ export function importLocalLogin(absPath: string, label: string, owner: string |
 }
 
 /** Start `codex login --device-auth` in a fresh CODEX_HOME and surface the code to the browser. */
-export async function startDeviceLogin(label: string, owner: string | null) {
+export async function startDeviceLogin(label: string, owner: string | null, opts: { agents_target?: number } = {}) {
   const { id, home, manage } = newSubRow(label, owner, "device", null);
+  if (opts.agents_target !== undefined) run("UPDATE subscriptions SET agents_target=? WHERE id=?", Math.max(0, Math.min(8, opts.agents_target)), id);
   const dir = path.dirname(home);
   try { fs.chmodSync(dir, 0o700); } catch { /* best effort */ }
   const outPath = path.join(dir, "login.out");

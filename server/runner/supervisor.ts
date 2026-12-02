@@ -5,8 +5,8 @@ import type { ChildProcess } from "node:child_process";
 import { one, all, run, parse, type Row } from "../db.js";
 import { emit, sysEvent } from "../bus.js";
 import { DEFAULTS, RUNS_DIR, now } from "../config.js";
-import { pickTask, acquireLease, releaseLeases, renewLease, systemPost, expireLeases, type Task } from "../board.js";
-import { attemptPrompt, reviewPrompt, resumePrompt, nudgeSubmitPrompt, nudgeReviewPrompt } from "../prompts.js";
+import { pickTask, acquireLease, releaseLeases, renewLease, systemPost, expireLeases, researchForReview, type Task } from "../board.js";
+import { attemptPrompt, reviewPrompt, researchReviewPrompt, resumePrompt, nudgeSubmitPrompt, nudgeReviewPrompt, nudgeResearchReviewPrompt } from "../prompts.js";
 import { execArgs, spawnCodex, isRunAlive, killGroup } from "./codex.js";
 import { LineTailer, normalize, classifyError } from "./events.js";
 import { emitSub, findRollout, readRollout, applyRateLimits, verifySub, watchDeviceLogin, readAuthInfo } from "./subs.js";
@@ -34,7 +34,7 @@ function newHandle(): string {
 
 export function agentView(a: Row) {
   const sub = one("SELECT label, email, plan, status FROM subscriptions WHERE id=?", a.sub_id);
-  const cur = a.current_run_id ? one("SELECT id, kind, problem_id, submission_id, state, started_at, segment, resumes, role FROM runs WHERE id=?", a.current_run_id) : null;
+  const cur = a.current_run_id ? one("SELECT id, kind, problem_id, submission_id, research_id, state, started_at, segment, resumes, role FROM runs WHERE id=?", a.current_run_id) : null;
   const tok = one(
     "SELECT count(*) runs, coalesce(sum(tokens_in),0) tin, coalesce(sum(tokens_out),0) tout, coalesce(sum(tokens_reasoning),0) treason, coalesce(sum(tokens_cached),0) tcache, coalesce(sum(resumes),0) resumes FROM runs WHERE agent_id=?",
     a.id,
@@ -63,7 +63,7 @@ export function runView(r: Row) {
   const p = r.problem_id ? one("SELECT title, domain FROM problems WHERE id=?", r.problem_id) : null;
   return {
     id: r.id, agent_id: r.agent_id, handle: a?.handle, sub_id: r.sub_id, kind: r.kind, role: r.role, reason: r.reason,
-    problem_id: r.problem_id, problem_title: p?.title, domain: p?.domain, submission_id: r.submission_id,
+    problem_id: r.problem_id, problem_title: p?.title, domain: p?.domain, submission_id: r.submission_id, research_id: r.research_id,
     state: r.state, proc: r.proc, pid: r.pid, thread_id: r.thread_id, segment: r.segment, resumes: r.resumes, nudges: r.nudges,
     started_at: r.started_at, ended_at: r.ended_at, last_event_at: r.last_event_at, end_reason: r.end_reason,
     outcome: r.outcome, summary: r.summary, error: r.error, model: r.model, effort: r.effort,
@@ -141,22 +141,24 @@ class AgentLoop {
     const dir = path.join(RUNS_DIR, id);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.join(dir, "work"), { recursive: true, mode: 0o700 });
-    const role = task.kind === "review" ? "reviewer" : task.role;
+    const role = task.kind === "review" || task.kind === "research_review" ? "reviewer" : task.role;
     run(
-      `INSERT INTO runs(id,agent_id,sub_id,kind,problem_id,submission_id,state,token,dir,started_at,model,effort,proc,role,reason)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      id, a.id, s.id, task.kind, task.problem_id, task.kind === "review" ? task.submission_id : null, "starting", token, dir, now(),
+      `INSERT INTO runs(id,agent_id,sub_id,kind,problem_id,submission_id,research_id,state,token,dir,started_at,model,effort,proc,role,reason)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id, a.id, s.id, task.kind, task.problem_id, task.kind === "review" ? task.submission_id : null, task.kind === "research_review" ? task.research_id : null, "starting", token, dir, now(),
       s.model, s.effort, "pending", role, task.reason,
     );
-    acquireLease(a.id, id, task.problem_id, task.kind, role);
+    if (task.kind !== "research_review") acquireLease(a.id, id, task.problem_id, task.kind, role);
     run("UPDATE agents SET current_run_id=?, runs=runs+1 WHERE id=?", id, a.id);
     const p = one("SELECT id, title FROM problems WHERE id=?", task.problem_id)!;
-    const msg = task.kind === "review"
-      ? `@${a.handle} is reviewing S${task.submission_id} on #${p.id} (${p.title}).`
-      : task.role === "partner"
-        ? `@${a.handle} joined ${task.partner_handles.map((h) => "@" + h).join(", ")} on #${p.id} (${p.title}) as a partner.`
+    const msg = task.kind === "research_review"
+      ? `@${a.handle} is independently reviewing research R${task.research_id} submitted from #${p.id} (${p.title}).`
+      : task.kind === "review"
+        ? `@${a.handle} is reviewing S${task.submission_id} on #${p.id} (${p.title}).`
+      : task.role === "related"
+        ? `@${a.handle} picked up distinct task #${p.id} (${p.title}) in the related-task group with ${task.related_handles.map((h) => "@" + h).join(", ")}.`
         : `@${a.handle} picked up #${p.id} (${p.title}): ${task.reason}.`;
-    systemPost("coordination", task.kind === "review" ? "review" : "claim", msg, null, { problem_id: p.id, run_id: id, agent: a.handle, role });
+    systemPost("coordination", task.kind === "review" || task.kind === "research_review" ? "review" : "claim", msg, null, { problem_id: p.id, run_id: id, agent: a.handle, role, research_id: task.kind === "research_review" ? task.research_id : null });
     sysEvent("info", "run.created", `${a.handle} → #${p.id} (${task.kind}${task.kind === "attempt" ? ", " + task.role : ""})`, { agent_id: a.id, sub_id: s.id, run_id: id, problem_id: p.id });
     emitRun(id);
     return id;
@@ -165,13 +167,19 @@ class AgentLoop {
   initialPrompt(r: Row): string {
     const a = this.agent!;
     const p = one("SELECT * FROM problems WHERE id=?", r.problem_id)!;
+    if (r.kind === "research_review") {
+      const research = researchForReview(r.research_id);
+      return researchReviewPrompt({ handle: a.handle, research });
+    }
     if (r.kind === "review") {
       const sub = one("SELECT * FROM submissions WHERE id=?", r.submission_id)!;
       const author = one("SELECT handle FROM agents WHERE id=?", sub.agent_id)!.handle;
       return reviewPrompt({ handle: a.handle, problem: p, submission: sub, author });
     }
-    const partners = all("SELECT a.handle FROM leases l JOIN agents a ON a.id=l.agent_id WHERE l.problem_id=? AND l.released_at IS NULL AND l.agent_id!=?", r.problem_id, a.id).map((x) => x.handle);
-    return attemptPrompt({ handle: a.handle, problem: p, role: r.role === "partner" ? "partner" : "lead", partners, reason: r.reason ?? "" });
+    const relatedAgents = p.group_id
+      ? all("SELECT DISTINCT a.handle FROM leases l JOIN agents a ON a.id=l.agent_id JOIN problems other ON other.id=l.problem_id WHERE other.group_id=? AND l.released_at IS NULL AND l.agent_id!=?", p.group_id, a.id).map((x) => x.handle)
+      : [];
+    return attemptPrompt({ handle: a.handle, problem: p, role: r.role === "related" ? "related" : "lead", relatedAgents, reason: r.reason ?? "" });
   }
 
   /** Make sure a codex process exists for this run (spawn or re-attach), stream its events, return when it ends. */
@@ -215,7 +223,7 @@ class AgentLoop {
       emitRun(r.id);
     }
     r = one("SELECT * FROM runs WHERE id=?", runId)!;
-    setAgent(a.id, { status: "running", status_detail: r.kind === "review" ? `reviewing S${r.submission_id}` : `working #${r.problem_id}`, last_active_at: now() });
+    setAgent(a.id, { status: "running", status_detail: r.kind === "research_review" ? `reviewing R${r.research_id}` : r.kind === "review" ? `reviewing S${r.submission_id}` : `working #${r.problem_id}`, last_active_at: now() });
 
     const tailer = new LineTailer(outFile, r.out_offset);
     let lastPersist = 0, lastRollout = 0;
@@ -355,15 +363,19 @@ class AgentLoop {
     const a = this.agent!;
     const seg = parse<Row>(r.seg_state, {});
     run("UPDATE runs SET proc='pending', pid=NULL WHERE id=?", runId);
-    const delivered = r.kind === "review"
-      ? !!one("SELECT id FROM reviews WHERE run_id=?", runId)
-      : !!one("SELECT id FROM submissions WHERE run_id=?", runId);
+    const delivered = r.kind === "research_review"
+      ? !!one("SELECT id FROM research_reviews WHERE run_id=?", runId)
+      : r.kind === "review"
+        ? !!one("SELECT id FROM reviews WHERE run_id=?", runId)
+        : !!one("SELECT id FROM submissions WHERE run_id=?", runId);
 
     // 1. Clean finish.
     if (seg.turn_completed && !seg.failed && !end.reason) {
       if (!delivered && r.nudges < 1) {
-        run("UPDATE runs SET segment=segment+1, nudges=nudges+1, pending_prompt=? WHERE id=?", r.kind === "review" ? nudgeReviewPrompt : nudgeSubmitPrompt, runId);
-        sysEvent("info", "run.nudged", `${a.handle} ended without ${r.kind === "review" ? "a review" : "a submission"}; asking it to file one`, { agent_id: a.id, run_id: runId });
+        const nudge = r.kind === "research_review" ? nudgeResearchReviewPrompt : r.kind === "review" ? nudgeReviewPrompt : nudgeSubmitPrompt;
+        const missing = r.kind === "research_review" ? "a research review" : r.kind === "review" ? "a review" : "a submission";
+        run("UPDATE runs SET segment=segment+1, nudges=nudges+1, pending_prompt=? WHERE id=?", nudge, runId);
+        sysEvent("info", "run.nudged", `${a.handle} ended without ${missing}; asking it to file one`, { agent_id: a.id, run_id: runId });
         return 1500;
       }
       this.finalize(runId, "completed", delivered ? null : "ended without filing a result");
@@ -406,7 +418,7 @@ class AgentLoop {
     if (end.reason === "timeout") {
       if (!delivered && r.nudges < 1) {
         run("UPDATE runs SET segment=segment+1, nudges=nudges+1, pending_prompt=?, started_at=? WHERE id=?",
-          `[Agora supervisor] You have used your time on this problem. Stop exploring and call ${r.kind === "review" ? "board_review" : "board_submit"} now with what you have.`, now() - (DEFAULTS.runHardLimitMin - 15) * 60_000, runId);
+          `[Agora supervisor] You have used your time on this assignment. Stop exploring and call ${r.kind === "research_review" ? "board_review_research" : r.kind === "review" ? "board_review" : "board_submit"} now with what you have.`, now() - (DEFAULTS.runHardLimitMin - 15) * 60_000, runId);
         return 1500;
       }
       this.finalize(runId, "timeout", "hit the time limit");
@@ -431,17 +443,20 @@ class AgentLoop {
     const a = this.agent!;
     const sub = one("SELECT outcome, summary FROM submissions WHERE run_id=?", runId);
     const rev = one("SELECT verdict FROM reviews WHERE run_id=?", runId);
-    const outcome = sub?.outcome ?? (rev ? `review:${rev.verdict}` : null);
+    const researchRev = one("SELECT verdict FROM research_reviews WHERE run_id=?", runId);
+    const outcome = sub?.outcome ?? (rev ? `review:${rev.verdict}` : researchRev ? `research_review:${researchRev.verdict}` : null);
     run("UPDATE runs SET state=?, proc='done', ended_at=?, outcome=?, summary=?, end_reason=?, error=CASE WHEN ?='completed' THEN NULL ELSE ? END WHERE id=?",
       state, now(), outcome, sub?.summary ?? null, note, state, note, runId);
     releaseLeases(runId, state);
     if (state !== "completed" || !outcome) {
+      const subject = r.kind === "research_review" ? `research review R${r.research_id}` : `session on #${r.problem_id}`;
       systemPost("coordination", "handoff",
-        `@${a.handle}'s session on #${r.problem_id} ended (${note ?? state}). Its notes so far are in the thread; the problem is free for pickup.`,
-        null, { problem_id: r.problem_id, run_id: runId });
+        `@${a.handle}'s ${subject} ended (${note ?? state}). Its notes so far are on the board.`,
+        null, { problem_id: r.problem_id, run_id: runId, research_id: r.research_id });
     }
-    setAgent(a.id, { current_run_id: null, status: "idle", status_detail: `finished #${r.problem_id}: ${outcome ?? state}` });
-    sysEvent(state === "completed" ? "ok" : "warn", `run.${state}`, `${a.handle} ${state} #${r.problem_id}${outcome ? ` → ${outcome}` : ""}${note ? ` (${note})` : ""}`, { agent_id: a.id, run_id: runId, problem_id: r.problem_id });
+    const label = r.kind === "research_review" ? `R${r.research_id}` : `#${r.problem_id}`;
+    setAgent(a.id, { current_run_id: null, status: "idle", status_detail: `finished ${label}: ${outcome ?? state}` });
+    sysEvent(state === "completed" ? "ok" : "warn", `run.${state}`, `${a.handle} ${state} ${label}${outcome ? ` → ${outcome}` : ""}${note ? ` (${note})` : ""}`, { agent_id: a.id, run_id: runId, problem_id: r.problem_id });
     emitRun(runId);
   }
 }
@@ -479,7 +494,7 @@ export class Supervisor {
 
   start() {
     this.reconcile();
-    for (const a of all("SELECT * FROM agents WHERE status!='retired'")) this.startLoop(a.id);
+    for (const a of all("SELECT a.* FROM agents a JOIN subscriptions s ON s.id=a.sub_id WHERE a.status!='retired' AND s.source!='remote'")) this.startLoop(a.id);
     setInterval(() => { try { expireLeases(); } catch (e) { console.error(e); } }, 20_000).unref();
     setInterval(() => { try { this.ensureAll(); } catch (e) { console.error(e); } }, 15_000).unref();
     setInterval(() => { void this.healthChecks(); }, 5 * 60_000).unref();
@@ -505,7 +520,7 @@ export class Supervisor {
 
   /** Match the number of agents on each subscription to its target. */
   ensureAll() {
-    for (const s of all("SELECT * FROM subscriptions WHERE status IN ('active','rate_limited','paused')")) {
+    for (const s of all("SELECT * FROM subscriptions WHERE source!='remote' AND status IN ('active','rate_limited','paused')")) {
       const agents = all("SELECT * FROM agents WHERE sub_id=? AND status!='retired' ORDER BY slot", s.id);
       const enabled = agents.filter((a) => a.enabled);
       if (enabled.length < s.agents_target) {
@@ -534,7 +549,7 @@ export class Supervisor {
   }
 
   async healthChecks() {
-    for (const s of all("SELECT * FROM subscriptions WHERE status IN ('active','auth_error')")) {
+    for (const s of all("SELECT * FROM subscriptions WHERE source!='remote' AND status IN ('active','auth_error')")) {
       const info = readAuthInfo(path.join(s.home, "auth.json"));
       if (info.access_expires_at) run("UPDATE subscriptions SET token_expires_at=? WHERE id=?", info.access_expires_at, s.id);
       if (!s.verified_at || now() - s.verified_at > 30 * 60_000) await verifySub(s.id);

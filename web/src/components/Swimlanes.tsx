@@ -9,7 +9,7 @@ import { Tooltip, useMeasure, type Tip } from "./ui";
 
 export type TimelineData = {
   agents: { id: string; handle: string; sub_label?: string; created_at: number; status: string; first_seen_board_at: number | null; first_post_at: number | null }[];
-  runs: { id: string; agent_id: string; kind: string; role: string | null; problem_id: number; submission_id: number | null; state: string; outcome: string | null; started_at: number; ended_at: number | null; resumes: number; domain: string; title: string }[];
+  runs: { id: string; agent_id: string; kind: string; role: string | null; problem_id: number; submission_id: number | null; research_id?: number | null; state: string; outcome: string | null; started_at: number; ended_at: number | null; resumes: number; domain: string; title: string }[];
   posts: { id: number; ts: number; agent_id: string; kind: string; problem_id: number | null; channel: string; parent_id: number | null; to_agent_id: string | null; mentions: string[] }[];
   reads: { ts: number; agent_id: string; target: string }[];
   incidents: { id: number; ts: number; level: string; kind: string; agent_id: string; run_id: string; message: string }[];
@@ -21,7 +21,7 @@ const GUTTER = 150;
 
 /**
  * One row per agent across time (after METR's participation timeline). Bars are sessions on a
- * problem, ticks above are posts colored by kind, dots below are board reads, and curves join a
+ * task, ticks above are posts colored by kind, dots below are board reads, and curves join a
  * post to the agent it mentions or answers. Crashes, resumes and re-attaches are marked inline.
  */
 export function Swimlanes({ data, windowMs, compact = false, highlight }: { data: TimelineData | null; windowMs: number | null; compact?: boolean; highlight?: string }) {
@@ -67,7 +67,7 @@ export function Swimlanes({ data, windowMs, compact = false, highlight }: { data
     <div ref={ref} className="chart" style={{ overflowX: "auto", overflowY: "hidden" }}>
       {!compact && (
         <div className="legend">
-          <span className="legend-item"><span className="key" style={{ background: "var(--ink-3)", height: 10, width: 18, borderRadius: 3, opacity: 0.4 }} />Session on a problem</span>
+          <span className="legend-item"><span className="key" style={{ background: "var(--ink-3)", height: 10, width: 18, borderRadius: 3, opacity: 0.4 }} />Session on a task</span>
           <span className="legend-item"><span className="key" style={{ height: 10, width: 18, borderRadius: 3, background: "repeating-linear-gradient(45deg, var(--c4) 0 2px, transparent 2px 5px)" }} />Review session</span>
           {KIND_FAMILIES.filter((f) => f.key !== "notes").map((f) => <span key={f.key} className="legend-item"><span className="key" style={{ background: f.color, width: 3, height: 11 }} />{f.label}</span>)}
           <span className="legend-item"><span className="key" style={{ background: "var(--ink-3)", width: 4, height: 4, borderRadius: 4 }} />Board read</span>
@@ -107,14 +107,15 @@ export function Swimlanes({ data, windowMs, compact = false, highlight }: { data
                 </foreignObject>
                 {runs.map((r) => {
                   const x0 = Math.max(GUTTER, x(r.started_at)), x1 = Math.max(x0 + 2, x(r.ended_at ?? now));
-                  const review = r.kind === "review";
+                  const researchReview = r.kind === "research_review";
+                  const review = r.kind === "review" || researchReview;
                   const live = !r.ended_at;
                   const w = x1 - x0;
                   return (
                     <g key={r.id} style={{ cursor: "pointer" }} onClick={() => nav(`/agents/${a.id}?run=${r.id}`)}
                       onMouseMove={(e) => setTip({ x: e.clientX, y: e.clientY, content: (
                         <div>
-                          <div className="tt-title">{a.handle} · {review ? `review of S${r.submission_id}` : r.role === "partner" ? "partner" : "lead"} on #{r.problem_id}</div>
+                          <div className="tt-title">{a.handle} · {researchReview ? `research review R${r.research_id}` : review ? `review of S${r.submission_id}` : r.role === "related" ? "related task" : "lead"} on #{r.problem_id}</div>
                           <div className="dim" style={{ fontSize: 11.5, marginBottom: 4 }}>{r.title}</div>
                           <div className="tt-row">Duration<span className="v">{dur((r.ended_at ?? now) - r.started_at)}</span></div>
                           <div className="tt-row">State<span className="v">{r.state}{r.outcome ? ` → ${r.outcome}` : ""}</span></div>
@@ -128,7 +129,7 @@ export function Swimlanes({ data, windowMs, compact = false, highlight }: { data
                       {w > 70 && !compact && <text x={x0 + 7} y={barY + barH / 2 + 3.5} fontSize={10.5} fontFamily="var(--font-mono)" fill="var(--ink)" style={{ pointerEvents: "none" }}>
                         #{r.problem_id} {(r.title ?? "").length > w / 7 ? (r.title ?? "").slice(0, Math.max(0, Math.floor(w / 7) - 6)) + "…" : (r.title ?? "")}
                       </text>}
-                      {r.outcome && <circle cx={x1} cy={barY + barH / 2} r={4.5} fill={r.outcome.startsWith("review:accept") || r.outcome === "solved" || r.outcome === "disproved" ? "var(--c6)" : r.outcome === "partial" ? "var(--c3)" : r.outcome.startsWith("review") ? "var(--c4)" : "var(--ink-3)"} stroke="var(--panel)" strokeWidth={2} />}
+                      {r.outcome && <circle cx={x1} cy={barY + barH / 2} r={4.5} fill={r.outcome.startsWith("review:accept") || r.outcome === "completed" ? "var(--c6)" : r.outcome === "partial" ? "var(--c3)" : r.outcome.startsWith("review") ? "var(--c4)" : "var(--ink-3)"} stroke="var(--panel)" strokeWidth={2} />}
                     </g>
                   );
                 })}

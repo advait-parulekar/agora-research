@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "name": "Agora two-worker mechanics pilot",
+    "description": "A short, non-proprietary coordination drill. It tests assignment, scoped group communication, research review, and recovery behavior; it is not benchmark evidence or a task-quality evaluation.",
+    "taskNoun": "task",
+    "taskNounPlural": "tasks",
+    "communication": "Each task has one active worker. Both workers may exchange concise, reusable findings through their shared group board. Do not share source code, credentials, private files, raw logs, or local paths."
+  },
+  "tasks": [
+    {
+      "id": 1,
+      "slug": "hypothetical-service-contract",
+      "title": "Inventory a hypothetical service contract",
+      "domain": "software",
+      "domain_label": "Software design",
+      "group_id": "hypothetical-service-migration",
+      "group_label": "Hypothetical service migration",
+      "group_context": "A team will replace a hypothetical reporting service that accepts scheduled report requests and emits formatted reports. There is no repository or private data. Share only high-level interface constraints, risks, and questions that help the other task.",
+      "instruction": "Design a concise contract inventory for the hypothetical reporting service. Define 8 to 12 public inputs, outputs, compatibility constraints, and unresolved questions that must be settled before migration. Explain which constraints are most likely to affect a staged rollout.",
+      "success_criteria": "A clear, self-contained inventory with concrete compatibility boundaries, prioritized migration risks, and at least three unresolved questions. The write-up must not depend on a repository or external files.",
+      "meta": {
+        "verifier": {
+          "kind": "manual",
+          "description": "The operator checks that the response is self-contained, concrete, and satisfies the stated scope."
+        }
+      }
+    },
+    {
+      "id": 2,
+      "slug": "hypothetical-service-migration",
+      "title": "Plan a hypothetical compatible migration",
+      "domain": "software",
+      "domain_label": "Software design",
+      "group_id": "hypothetical-service-migration",
+      "group_label": "Hypothetical service migration",
+      "group_context": "A team will replace a hypothetical reporting service that accepts scheduled report requests and emits formatted reports. There is no repository or private data. Share only high-level interface constraints, risks, and questions that help the other task.",
+      "instruction": "Produce a staged migration plan for the hypothetical reporting service. Include a shadow or canary phase, explicit go/no-go signals, rollback points, and validation for every irreversible step. Incorporate any useful group-board findings without taking over the other worker's contract-inventory task.",
+      "success_criteria": "An executable high-level rollout plan with a validation and rollback path for each stage, measurable advance or rollback signals, and a clear treatment of compatibility risk. The write-up must not depend on a repository or external files.",
+      "meta": {
+        "verifier": {
+          "kind": "manual",
+          "description": "The operator checks that the plan is staged, testable, and has explicit rollback decisions."
+        }
+      }
+    },
+    {
+      "id": 3,
+      "slug": "hypothetical-service-validation",
+      "title": "Design hypothetical migration validation",
+      "domain": "software",
+      "domain_label": "Software design",
+      "group_id": "hypothetical-service-migration",
+      "group_label": "Hypothetical service migration",
+      "group_context": "A team will replace a hypothetical reporting service that accepts scheduled report requests and emits formatted reports. There is no repository or private data. Share only high-level interface constraints, risks, and questions that help the other tasks.",
+      "instruction": "Design a validation plan for the hypothetical reporting-service migration. Define the pre-launch test matrix, production signals, acceptance thresholds, and rollback triggers that let the team decide whether a shadow, canary, or full rollout preserves service behavior.",
+      "success_criteria": "A self-contained validation plan that names concrete test cases and production signals, gives measurable acceptance or rollback thresholds, and explains how each signal relates to a migration risk. The write-up must not depend on a repository or external files.",
+      "meta": {
+        "verifier": {
+          "kind": "manual",
+          "description": "The operator checks that the validation plan is concrete, measurable, and covers pre-launch and production evidence."
+        }
+      }
+    }
+  ]
+}

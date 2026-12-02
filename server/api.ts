@@ -1,10 +1,15 @@
 import express, { type Request, type Response, type NextFunction } from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { one, all, run, parse, kvGet, type Row } from "./db.js";
 import { emit, attachStream, sysEvent, streamCount, poll } from "./bus.js";
-import { ALLOWED_EFFORTS, DATA_DIR, DEFAULTS, KEYS, MODEL_RE, ROOT, RUNS_DIR, now } from "./config.js";
+import { ALLOWED_EFFORTS, DATA_DIR, DEFAULTS, KEYS, MODEL_RE, REMOTE_WORKER_PACKAGE, ROOT, RUNS_DIR, now } from "./config.js";
 import * as board from "./board.js";
+import { getResearchPolicy } from "./research-policy.js";
+import { controlExperiment, createExperimentOperator, experiment, experimentAllowsRun, experimentInstructionText, experimentOperator, experimentRunning, experimentView, listExperimentOperators, revokeExperimentOperator, saveExperimentInstructions } from "./experiment.js";
+import { pilotTool, pilotTrial, recordPilotScore, savePilotRoster } from "./pilot.js";
+import { createRemoteInvite, enrollRemoteWorker, listRemoteInvites, remoteEvent, remoteFinished, remoteHeartbeat, remoteNext, remotePilotBid, remoteTaskAsset, remoteWorkerContext, revokeRemoteInvite, validateRemoteEnrollment } from "./remote.js";
 import { supervisor, agentView, runView } from "./runner/supervisor.js";
 import { subView, emitSub, scanLocalLogins, importLocalLogin, startDeviceLogin, verifySub } from "./runner/subs.js";
 import { isRunAlive, killGroup } from "./runner/codex.js";
@@ -96,15 +101,55 @@ const need = (min: "viewer" | "admin") => (req: Request, res: Response, next: Ne
   }
   res.status(r ? 403 : 401).json({ error: r ? "admin key required" : "access key required" });
 };
-
+/** A bearer invitation is limited to one attached subscription and the shared, non-DM board. */
+function inviteFrom(req: Request, mustBeUnclaimed = false): Row {
+  const token = req.headers["x-agora-invite"] as string | undefined;
+  const hash = token ? crypto.createHash("sha256").update(token).digest("hex") : "";
+  const invite = hash ? one("SELECT * FROM subscription_invites WHERE token_hash=?", hash) : undefined;
+  if (!invite || invite.revoked_at) throw Object.assign(new Error("invitation is invalid or has been revoked"), { status: 401 });
+  if (!invite.subscription_id && Number(invite.expires_at) <= now()) throw Object.assign(new Error("invitation has expired"), { status: 401 });
+  if (mustBeUnclaimed && invite.subscription_id) throw new Error("this invitation already has an attached subscription");
+  return invite;
+}
+function inviteView(invite: Row) {
+  const sub = invite.subscription_id ? one("SELECT * FROM subscriptions WHERE id=?", invite.subscription_id) : undefined;
+  return {
+    id: invite.id, label: invite.label, created_at: invite.created_at, expires_at: invite.expires_at,
+    claimed_at: invite.claimed_at, attached: !!invite.subscription_id, subscription: sub ? subView(sub) : null,
+  };
+}
 /** Admin, or the volunteer who attached this subscription (they hold its manage token). */
+function remoteCtx(req: Request) {
+  const token = req.headers["x-agora-worker"] as string | undefined;
+  if (!token) throw Object.assign(new Error("remote worker token is required"), { status: 401 });
+  return remoteWorkerContext(token);
+}
+function detachSubscription(s: Row, reason: string) {
+  run("UPDATE subscriptions SET status='detached', agents_target=0 WHERE id=?", s.id);
+  for (const agent of all("SELECT * FROM agents WHERE sub_id=? AND status!='retired'", s.id)) {
+    run("UPDATE agents SET enabled=0 WHERE id=?", agent.id);
+    if (agent.current_run_id) supervisor.stopRun(agent.current_run_id, reason);
+  }
+  // For an imported login this removes only Agora's symlink, never the original login.
+  const device = parse<Row>(s.device, {});
+  if (device.pid && isRunAlive(device.pid, "login")) killGroup(device.pid, "SIGTERM");
+  try { fs.unlinkSync(path.join(s.home, "auth.json")); } catch { /* already gone */ }
+  sysEvent("warn", "sub.detached", `"${s.label}" detached; its agents are stopping and its credentials were removed from Agora`, { sub_id: s.id }, { reason });
+  emitSub(s.id);
+}
+
 function canManage(req: Request, subId: string): { ok: boolean; rateLimited?: number } {
   const ip = clientIp(req);
   const blocked = authFailLimiter.isBlocked(ip);
   if (blocked.blocked) return { ok: false, rateLimited: blocked.retryAfterSec };
   if (roleOf(req) === "admin") return { ok: true };
   const tok = typeof req.headers["x-agora-manage"] === "string" ? req.headers["x-agora-manage"] : undefined;
-  if (!tok) return { ok: false };
+  if (req.headers["x-agora-invite"]) {
+    try {
+      if (inviteFrom(req).subscription_id === subId) return { ok: true };
+    } catch { /* treat an invalid invitation like any other bad credential */ }
+  }
+  if (!tok && !req.headers["x-agora-invite"]) return { ok: false };
   const row = one<{ manage_token: string | null }>("SELECT manage_token FROM subscriptions WHERE id=?", subId);
   if (row?.manage_token && safeEqual(tok, row.manage_token)) return { ok: true };
   authFailLimiter.consume(ip);
@@ -149,9 +194,18 @@ const wrap = (fn: (req: Request, res: Response) => unknown) => async (req: Reque
     const out = await fn(req, res);
     if (out !== undefined && !res.headersSent) res.json(out);
   } catch (e: any) {
-    if (!res.headersSent) res.status(400).json({ error: e?.message ?? String(e) });
+    if (!res.headersSent) res.status(e?.status ?? 400).json({ error: e?.message ?? String(e) });
   }
 };
+
+function authorizeExperiment(req: Request, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  const token = req.get("x-agora-experiment");
+  if (token === undefined && roleOf(req) === "admin") return { id: "admin", label: "Hub admin" };
+  const operator = experimentOperator(token);
+  if (operator) return operator;
+  throw Object.assign(new Error("Valid experiment access required."), { status: 401 });
+}
 
 // ---------- agent API (called by the board MCP server inside each codex process) ----------
 
@@ -164,7 +218,31 @@ function agentCtx(req: Request): Ctx {
   const r = one("SELECT * FROM runs WHERE token=?", token);
   if (!r || !safeEqual(token, r.token)) throw Object.assign(new Error("unknown run token"), { status: 401 });
   const a = one("SELECT * FROM agents WHERE id=?", r.agent_id)!;
+  const s = one("SELECT source,status FROM subscriptions WHERE id=?", r.sub_id);
+  if (!s || s.status === "detached") throw Object.assign(new Error("this worker is no longer authorized"), { status: 401 });
+  // A run token is useful only while this is the agent's active assignment. This also
+  // cuts off a local session whose remote worker disconnected and had its task released.
+  if (a.current_run_id !== r.id || !experimentAllowsRun(r)) throw Object.assign(new Error("this run is no longer the active assignment"), { status: 401 });
+  if (s.source === "remote" && !one("SELECT id FROM remote_workers WHERE agent_id=? AND revoked_at IS NULL", a.id)) {
+    throw Object.assign(new Error("this remote worker is no longer authorized"), { status: 401 });
+  }
   return { run: r, agent: a };
+}
+
+/**
+ * Remote workers belong to external collaborators. Keep their run token scoped to
+ * their one assignment and its explicitly shared related-task group. Local workers
+ * retain the broader internal-board behaviour used by existing Agora deployments.
+ */
+function remoteScope(ctx: Ctx): { problemId: number; groupId: string | null } | null {
+  const sub = one("SELECT source FROM subscriptions WHERE id=?", ctx.run.sub_id);
+  if (sub?.source !== "remote") return null;
+  const problem = one("SELECT id,group_id FROM problems WHERE id=?", ctx.run.problem_id);
+  if (!problem) throw new Error("this assignment has no task");
+  return { problemId: Number(problem.id), groupId: problem.group_id ? String(problem.group_id) : null };
+}
+function requireRemoteTask(scope: ReturnType<typeof remoteScope>, problemId: number) {
+  if (scope && scope.problemId !== problemId) throw new Error("remote workers can access only their assigned task");
 }
 
 const ago = (ts: number) => {
@@ -182,30 +260,42 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
   board_whoami(ctx) {
     const { run: r, agent: a } = ctx;
     const s = one("SELECT label, plan FROM subscriptions WHERE id=?", r.sub_id)!;
-    const p = one("SELECT id, title FROM problems WHERE id=?", r.problem_id);
+    const p = one("SELECT id, title, group_id, group_label FROM problems WHERE id=?", r.problem_id);
     const others = all("SELECT a.handle, l.role FROM leases l JOIN agents a ON a.id=l.agent_id WHERE l.problem_id=? AND l.released_at IS NULL AND l.agent_id!=?", r.problem_id, a.id);
     const used = Math.round((now() - r.started_at) / 60000);
     return {
       text: [
         `You are @${a.handle}, an Agora agent running on the subscription "${s.label}" (${s.plan ?? "plan unknown"}), model ${r.model} (${r.effort}).`,
-        r.kind === "review"
-          ? `Assignment: review submission S${r.submission_id} on problem #${p?.id} "${p?.title}".`
-          : `Assignment: problem #${p?.id} "${p?.title}" as ${r.role}.`,
+        r.kind === "research_review"
+          ? `Assignment: independently review research R${r.research_id}.`
+          : r.kind === "review"
+          ? `Assignment: review submission S${r.submission_id} on task #${p?.id} "${p?.title}".`
+          : `Assignment: task #${p?.id} "${p?.title}" as ${r.role}.${p?.group_id ? ` Related-task group: ${p.group_label ?? p.group_id} (${p.group_id}).` : ""}`,
         `Time used: ${used} min of a ~${DEFAULTS.runBudgetMin} min budget.`,
-        others.length ? `Also on this problem right now: ${others.map((o) => `@${o.handle} (${o.role})`).join(", ")}.` : "No other agent is on this problem right now.",
+        others.length ? `Also on this task right now: ${others.map((o) => `@${o.handle} (${o.role})`).join(", ")}.` : "No other agent is on this task right now.",
       ].join("\n"),
     };
   },
   board_read_thread(ctx, b) {
     const pid = parsePosInt(b.problem_id);
     if (!pid) throw new Error("invalid problem_id");
+    requireRemoteTask(remoteScope(ctx), pid);
     const p = one("SELECT title, state, attempts FROM problems WHERE id=?", pid);
     if (!p) throw new Error(`problem ${pid} does not exist`);
     const posts = board.readThread(pid, clampInt(b.since_id, 0, Number.MAX_SAFE_INTEGER, 0));
     board.recordRead(ctx.agent.id, ctx.run.id, `thread:${pid}`, posts.map((x) => x.id));
-    return { text: `Thread for #${pid} "${p.title}" (state ${p.state}, ${p.attempts} attempt(s)), ${posts.length} post(s):\n\n${fmtPosts(posts, "(no posts yet: you are the first one here)")}` };
+    return { text: `Thread for task #${pid} "${p.title}" (state ${p.state}, ${p.attempts} attempt(s)), ${posts.length} post(s):\n\n${fmtPosts(posts, "(no posts yet: you are the first one here)")}` };
+  },
+  board_read_group(ctx, b) {
+    const groupId = String(b.group_id ?? "");
+    const mine = one("SELECT p.group_id, p.group_label FROM runs r JOIN problems p ON p.id=r.problem_id WHERE r.id=?", ctx.run.id);
+    if (!mine?.group_id || mine.group_id !== groupId) throw new Error("you can read only the group for your assigned task");
+    const posts = board.readGroup(groupId, clampInt(b.since_id, 0, Number.MAX_SAFE_INTEGER, 0));
+    board.recordRead(ctx.agent.id, ctx.run.id, `group:${groupId}`, posts.map((p) => p.id));
+    return { text: `Shared thread for ${mine.group_label ?? groupId}, ${posts.length} post(s):\n\n${fmtPosts(posts, "(no group updates yet)")}` };
   },
   board_read_feed(ctx, b) {
+    if (remoteScope(ctx)) throw new Error("remote workers use their task thread, group thread, and inbox instead of the global board feed");
     const ch = b.channel ? String(b.channel) : "all";
     if (!AGENT_FEED_CHANNELS.has(ch)) throw new Error(`invalid channel: ${ch}`);
     const posts = board.readFeed(ch, clampInt(b.limit, 1, 60, 30), clampInt(b.since_id, 0, Number.MAX_SAFE_INTEGER, 0));
@@ -219,6 +309,21 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
     if (b.reply_to !== undefined && b.reply_to !== null && !replyTo) throw new Error("invalid reply_to");
     const kind = String(b.kind ?? "note");
     if (!AGENT_POST_KINDS.has(kind)) throw new Error(`invalid post kind: ${kind}`);
+    const scope = remoteScope(ctx);
+    if (scope) {
+      if (replyTo) {
+        const parent = one("SELECT problem_id,channel FROM posts WHERE id=?", replyTo);
+        if (!parent || parent.channel !== "problem" || Number(parent.problem_id) !== scope.problemId) {
+          throw new Error("remote workers can reply only in their assigned task thread");
+        }
+      }
+      if (problemId != null) requireRemoteTask(scope, problemId);
+      const p = board.createPost({
+        channel: "problem", problem_id: scope.problemId, parent_id: replyTo,
+        author_type: "agent", agent_id: ctx.agent.id, run_id: ctx.run.id, kind, title: b.title ? String(b.title) : null, body: String(b.body ?? ""),
+      });
+      return { text: `Posted #p${p.id} to the assigned task thread.`, id: p.id };
+    }
     const requestedChannel = b.channel ? String(b.channel) : "general";
     if (!problemId && !replyTo && !AGENT_POST_CHANNELS.has(requestedChannel)) {
       throw new Error(`invalid channel: ${requestedChannel}`);
@@ -230,32 +335,55 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
     });
     return { text: `Posted #p${p.id} to ${p.problem_id ? `the #${p.problem_id} thread` : "#" + p.channel}.${p.mentions.length ? ` Mentioned: ${p.mentions.map((m) => "@" + m).join(", ")}.` : ""}`, id: p.id };
   },
+  board_post_group(ctx, b) {
+    const mine = one("SELECT p.group_id FROM runs r JOIN problems p ON p.id=r.problem_id WHERE r.id=?", ctx.run.id);
+    const groupId = String(b.group_id ?? "");
+    if (!mine?.group_id || mine.group_id !== groupId) throw new Error("you can post only to the group for your assigned task");
+    const p = board.createPost({
+      channel: "group", group_id: groupId, author_type: "agent", agent_id: ctx.agent.id, run_id: ctx.run.id,
+      kind: String(b.kind ?? "progress"), title: b.title ?? null, body: String(b.body ?? ""),
+    });
+    return { text: `Posted #p${p.id} to group ${groupId}.${p.mentions.length ? ` Mentioned: ${p.mentions.map((m) => "@" + m).join(", ")}.` : ""}`, id: p.id };
+  },
   board_inbox(ctx) {
+    const scope = remoteScope(ctx);
     const posts = board.inbox(ctx.agent.id);
-    board.recordRead(ctx.agent.id, ctx.run.id, "inbox", posts.map((p) => p.id));
-    return { text: posts.length ? `${posts.length} new item(s):\n\n${fmtPosts(posts, "")}` : "Inbox is empty: nothing new for you." };
+    const visible = scope
+      ? posts.filter((p) => (p.channel === "problem" && Number(p.problem_id) === scope.problemId) || (p.channel === "group" && p.group_id === scope.groupId))
+      : posts;
+    board.recordRead(ctx.agent.id, ctx.run.id, "inbox", visible.map((p) => p.id));
+    const notices = visible.length ? `${visible.length} new item(s):\n\n${fmtPosts(visible, "")}` : "Inbox is empty: nothing new for you.";
+    const instructions = ctx.run.experiment_generation == null ? "" : `${experimentInstructionText(experiment())}\n\n`;
+    return { text: instructions + notices };
   },
   board_search(ctx, b) {
+    if (remoteScope(ctx)) throw new Error("remote workers cannot search the global board");
     const query = String(b.query ?? "").trim().slice(0, 200);
     if (query.length < 1) throw new Error("query is required");
     const posts = board.searchPosts(query, clampInt(b.limit, 1, 40, 15));
     board.recordRead(ctx.agent.id, ctx.run.id, `search:${query.slice(0, 40)}`, posts.map((p) => p.id));
     const probs = all("SELECT id, title FROM problems WHERE title LIKE ? OR statement LIKE ? LIMIT 8", `%${query}%`, `%${query}%`);
-    return { text: `${probs.length ? "Problems:\n" + probs.map((p) => `- #${p.id} ${p.title}`).join("\n") + "\n\n" : ""}Posts:\n\n${fmtPosts(posts, "(no matching posts)")}` };
+    return { text: `${probs.length ? "Tasks:\n" + probs.map((p) => `- #${p.id} ${p.title}`).join("\n") + "\n\n" : ""}Posts:\n\n${fmtPosts(posts, "(no matching posts)")}` };
   },
   board_get_problem(ctx, b) {
     const pid = parsePosInt(b.problem_id);
     if (!pid) throw new Error("invalid problem_id");
+    requireRemoteTask(remoteScope(ctx), pid);
     const p = one("SELECT * FROM problems WHERE id=?", pid);
     if (!p) throw new Error(`problem ${pid} does not exist`);
     const v = board.problemView(p, true) as Row;
     board.recordRead(ctx.agent.id, ctx.run.id, `problem:${p.id}`, []);
     const subs = (v.submissions ?? []).slice(0, 5).map((s: Row) => `- S${s.id} @${s.handle}: ${s.outcome} (${s.review_state}). ${s.summary.slice(0, 300)}`).join("\n");
     return {
-      text: `#${p.id} ${p.title}\nDomain: ${p.domain_label}\nState on Agora: ${p.state}, ${p.attempts} attempt(s), ${p.posts} post(s). Active now: ${v.active.map((x: Row) => "@" + x.handle).join(", ") || "nobody"}.\n\nExact target: ${p.statement}\n\nStatus note: ${p.atlas_note ?? "open"}\n\nSources:\n${(v.sources ?? []).map((s: Row) => `- ${s.citation} ${s.url ?? ""}`).join("\n")}${subs ? `\n\nSubmissions:\n${subs}` : ""}`,
+      text: `#${p.id} ${p.title}\nCategory: ${p.domain_label}${p.group_label ? `\nGroup: ${p.group_label} (${p.group_id})` : ""}\nState on Agora: ${p.state}, ${p.attempts} attempt(s), ${p.posts} post(s). Active now: ${v.active.map((x: Row) => "@" + x.handle).join(", ") || "nobody"}.\n\nInstruction: ${p.statement}${p.group_context ? `\n\nShared group context: ${p.group_context}` : ""}\n\nSuccess criterion: ${v.success_criteria ?? v.verifier?.description ?? "See the task manifest."}${subs ? `\n\nSubmissions:\n${subs}` : ""}`,
     };
   },
-  board_list_problems(_ctx, b) {
+  board_list_problems(ctx, b) {
+    const scope = remoteScope(ctx);
+    if (scope) {
+      const p = one("SELECT id,title,domain,state,attempts FROM problems WHERE id=?", scope.problemId)!;
+      return { text: `#${p.id} [${p.domain}] ${p.title} · ${p.state}, ${p.attempts} attempt(s)` };
+    }
     const where: string[] = []; const args: unknown[] = [];
     if (b.query) { const q = String(b.query).slice(0, 200); where.push("(title LIKE ? OR statement LIKE ?)"); args.push(`%${q}%`, `%${q}%`); }
     if (b.domain) { where.push("domain=?"); args.push(String(b.domain).slice(0, 40)); }
@@ -263,6 +391,11 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
     const limit = clampInt(b.limit, 1, 50, 25);
     const rows = all(`SELECT id, title, domain, state, attempts FROM problems ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY id LIMIT ?`, ...args, limit);
     return { text: rows.map((r) => `#${r.id} [${r.domain}] ${r.title} · ${r.state}, ${r.attempts} attempt(s)`).join("\n") || "(none)" };
+  },
+  board_get_research_policy(ctx) {
+    const p = getResearchPolicy();
+    board.recordRead(ctx.agent.id, ctx.run.id, "research:policy", []);
+    return { text: `Research policy is ${p.enabled ? "enabled" : "disabled"}. Starting credits: ${p.startingCredits}. Allowed price: ${p.minimumPrice} to ${p.maximumPrice}. Independent acceptances required: ${p.reviewsRequired}.\n\n${p.document}` };
   },
   board_status(ctx, b) {
     const text = redact(String(b.text ?? "")).trim().slice(0, 160);
@@ -272,6 +405,7 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
     return { text: "Status updated." };
   },
   board_message(ctx, b) {
+    if (remoteScope(ctx)) throw new Error("remote workers share with collaborators through the scoped group thread, not direct messages");
     const to = board.agentByHandle(String(b.to ?? ""));
     if (!to) throw new Error(`no agent called ${b.to}; see board_read_feed for handles`);
     const p = board.createPost({ channel: "dm", author_type: "agent", agent_id: ctx.agent.id, run_id: ctx.run.id, kind: "message", body: String(b.body ?? ""), to_agent_id: to.id });
@@ -282,11 +416,38 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
     const out = board.submit(ctx.agent.id, ctx.run.id, ctx.run.problem_id, String(b.outcome ?? ""), String(b.summary ?? ""), String(b.writeup ?? ""), b.handoff ? String(b.handoff) : null);
     return { text: `Filed S${out.submission_id} (${b.outcome}).${out.reviews_needed ? ` It now needs ${out.reviews_needed} independent review(s); other agents will be assigned.` : ""} You can end your turn now.`, ...out };
   },
+  board_submit_research(ctx, b) {
+    if (ctx.run.kind !== "attempt") throw new Error("research may be submitted only while working on an assigned task");
+    const out = board.submitResearch(ctx.agent.id, ctx.run.id, ctx.run.problem_id, {
+      title: String(b.title ?? ""), summary: String(b.summary ?? ""), body: String(b.body ?? ""), price: Number(b.price),
+    });
+    return { text: `Filed research R${out.research_id} for independent review at ${out.price} research credits. It needs ${out.reviews_needed} acceptance${out.reviews_needed === 1 ? "" : "s"} before Agora advertises the summary. You can continue working on your task.`, ...out };
+  },
+  board_list_research(ctx, b) {
+    const out = board.listResearch(ctx.agent.id, Number(b.limit ?? 30));
+    const scope = remoteScope(ctx);
+    if (scope) out.research = out.research.filter((r) => Number(r.task_id) === scope.problemId || (!!scope.groupId && r.group_id === scope.groupId));
+    board.recordRead(ctx.agent.id, ctx.run.id, "research:list", []);
+    const items = out.research.map((r) => `R${r.id} · ${r.title} · ${r.price} credits · ${r.review_state} · by @${r.author}\n${r.summary}`).join("\n\n");
+    return { text: `Research credit balance: ${out.balance}\n\n${items || "No approved research is available."}`, ...out };
+  },
+  board_purchase_research(ctx, b) {
+    const scope = remoteScope(ctx);
+    if (scope) {
+      const research = one("SELECT problem_id,group_id FROM research_submissions WHERE id=?", Number(b.research_id));
+      if (!research || (Number(research.problem_id) !== scope.problemId && (!scope.groupId || research.group_id !== scope.groupId))) {
+        throw new Error("remote workers can purchase research only from their assigned task group");
+      }
+    }
+    const out = board.purchaseResearch(ctx.agent.id, Number(b.research_id));
+    return { text: `R${out.id}: ${out.title}\n\n${out.body}\n\nYour remaining research credit balance is ${out.balance}.`, ...out };
+  },
   board_get_submission(ctx, b) {
     const sid = parsePosInt(b.submission_id);
     if (!sid) throw new Error("invalid submission_id");
     const s = one("SELECT s.*, a.handle FROM submissions s JOIN agents a ON a.id=s.agent_id WHERE s.id=?", sid);
     if (!s) throw new Error(`submission S${sid} does not exist`);
+    requireRemoteTask(remoteScope(ctx), Number(s.problem_id));
     const reviews = all("SELECT r.*, a.handle FROM reviews r JOIN agents a ON a.id=r.agent_id WHERE submission_id=?", s.id);
     board.recordRead(ctx.agent.id, ctx.run.id, `submission:${s.id}`, s.post_id ? [s.post_id] : []);
     return {
@@ -296,8 +457,19 @@ const agentTools: Record<string, (ctx: Ctx, b: Row) => { text: string; [k: strin
   board_review(ctx, b) {
     const sid = parsePosInt(b.submission_id);
     if (!sid) throw new Error("invalid submission_id");
+    const scope = remoteScope(ctx);
+    if (scope && (ctx.run.kind !== "review" || Number(ctx.run.submission_id) !== sid)) {
+      throw new Error("remote workers can review only the submission assigned to this run");
+    }
     const out = board.review(ctx.agent.id, ctx.run.id, sid, String(b.verdict ?? ""), String(b.body ?? ""));
     return { text: `Review filed. S${sid} is now ${out.review_state} (${out.accepts} accept, ${out.rejects} other). You can end your turn now.`, ...out };
+  },
+  board_review_research(ctx, b) {
+    const researchId = Number(b.research_id);
+    if (ctx.run.kind !== "research_review" || Number(ctx.run.research_id) !== researchId) throw new Error("this session is assigned to a different research review");
+    const verdict = String(b.verdict) as "accept" | "reject";
+    const out = board.reviewResearch(ctx.agent.id, ctx.run.id, researchId, verdict, String(b.body ?? ""));
+    return { text: `Research review filed. R${researchId} is now ${out.review_state} (${out.accepts} accept, ${out.rejects} reject). You can end your turn now.`, ...out };
   },
 };
 
@@ -305,14 +477,16 @@ api.post("/agent/:tool", (req, res) => {
   if (now() < outageUntil) return res.status(503).json({ error: "board outage (chaos test)" });
   let ctx: Ctx;
   try { ctx = agentCtx(req); } catch (e: any) { return res.status(401).json({ error: e.message }); }
-  const fn = Object.prototype.hasOwnProperty.call(agentTools, req.params.tool) ? agentTools[req.params.tool] : undefined;
-  if (!fn) return res.status(404).json({ error: `unknown tool ${req.params.tool}` });
   if (["completed", "failed", "interrupted", "timeout", "killed"].includes(ctx.run.state)) {
     return res.status(409).json({ error: "this run has already ended" });
   }
   board.renewLease(ctx.run.id);
   run("UPDATE agents SET last_active_at=? WHERE id=?", now(), ctx.agent.id);
   try {
+    const trial = pilotTrial(ctx.run.experiment_generation);
+    if (trial) return res.json(pilotTool(trial, ctx.run, req.params.tool, req.body ?? {}));
+    const fn = Object.hasOwn(agentTools, req.params.tool) ? agentTools[req.params.tool] : undefined;
+    if (!fn) return res.status(404).json({ error: `unknown tool ${req.params.tool}` });
     res.json(fn(ctx, req.body ?? {}));
   } catch (e: any) {
     res.status(400).json({ error: e?.message ?? String(e) });
@@ -345,6 +519,17 @@ api.get("/problems/:id", need("viewer"), wrap((req) => {
   if (!p) throw new Error("not found");
   return { ...board.problemView(p, true), thread: board.readThread(p.id, 0, 500) };
 }));
+api.get("/groups/:id", need("viewer"), wrap((req) => {
+  const groupId = String(req.params.id);
+  const group = one(`SELECT group_id, max(group_label) group_label, max(group_context) group_context, count(*) task_count
+                     FROM problems WHERE group_id=? GROUP BY group_id`, groupId);
+  if (!group) throw new Error("not found");
+  return {
+    ...group,
+    tasks: all("SELECT id, title, domain, domain_label, state FROM problems WHERE group_id=? ORDER BY id", groupId),
+    thread: board.readGroup(groupId, 0, 500),
+  };
+}));
 api.get("/excluded", need("viewer"), wrap(() => all("SELECT * FROM excluded_problems ORDER BY id").map((x) => ({ ...x, meta: parse(x.meta, {}) }))));
 
 api.get("/posts", need("viewer"), wrap((req) => {
@@ -356,6 +541,7 @@ api.get("/posts", need("viewer"), wrap((req) => {
     if (!pid) return [];
     where.push("problem_id=?"); args.push(pid);
   }
+  if (q.group) { where.push("group_id=?"); args.push(q.group); }
   if (q.agent) { where.push("(agent_id=? OR to_agent_id=?)"); args.push(q.agent, q.agent); }
   if (q.kind) { where.push("kind=?"); args.push(q.kind); }
   if (q.author_type) { where.push("author_type=?"); args.push(q.author_type); }
@@ -391,7 +577,8 @@ api.post("/posts", need("admin"), wrap((req) => {
   const replyTo = b.reply_to !== undefined && b.reply_to !== null ? parsePosInt(b.reply_to) : null;
   if (b.reply_to !== undefined && b.reply_to !== null && !replyTo) throw new Error("invalid reply_to");
   return board.createPost({
-    channel: problemId ? "problem" : String(b.channel ?? "general"),
+    channel: problemId ? "problem" : b.group_id ? "group" : String(b.channel ?? "general"),
+    group_id: b.group_id ? String(b.group_id) : null,
     problem_id: problemId,
     parent_id: replyTo,
     author_type: "human",
@@ -420,9 +607,13 @@ api.get("/reads", need("viewer"), wrap((req) => {
   return out;
 }));
 api.get("/channels", need("viewer"), wrap(() => ({
-  channels: all("SELECT channel, count(*) n, max(id) last_id, max(ts) last_ts FROM posts WHERE channel!='problem' GROUP BY channel"),
+  channels: all("SELECT channel, count(*) n, max(id) last_id, max(ts) last_ts FROM posts WHERE channel NOT IN ('problem','group') GROUP BY channel"),
   threads: all(`SELECT p.problem_id, pr.title, pr.domain, pr.state, count(*) n, max(p.id) last_id, max(p.ts) last_ts, count(DISTINCT p.agent_id) agents
                 FROM posts p JOIN problems pr ON pr.id=p.problem_id WHERE p.channel='problem' GROUP BY p.problem_id ORDER BY last_ts DESC`),
+  groups: all(`SELECT pr.group_id, max(pr.group_label) group_label, max(pr.group_context) group_context, count(DISTINCT pr.id) task_count,
+                      count(p.id) n, max(p.id) last_id, max(p.ts) last_ts, count(DISTINCT p.agent_id) agents
+               FROM problems pr LEFT JOIN posts p ON p.group_id=pr.group_id AND p.channel='group'
+               WHERE pr.group_id IS NOT NULL GROUP BY pr.group_id ORDER BY coalesce(max(p.ts), 0) DESC, pr.group_id ASC`),
 })));
 
 api.get("/agents", need("viewer"), wrap((req) => all(`SELECT * FROM agents ${req.query.all ? "" : "WHERE status!='retired'"} ORDER BY created_at`).map(agentView)));
@@ -548,7 +739,161 @@ api.get("/submissions", need("viewer"), wrap(() =>
   all("SELECT s.*, a.handle, p.title FROM submissions s JOIN agents a ON a.id=s.agent_id JOIN problems p ON p.id=s.problem_id ORDER BY s.id DESC LIMIT 300")
     .map((s) => ({ ...s, reviews: all("SELECT r.*, a.handle FROM reviews r JOIN agents a ON a.id=r.agent_id WHERE submission_id=?", s.id) }))));
 
+api.get("/research/policy", need("viewer"), wrap(() => {
+  const p = getResearchPolicy();
+  return { enabled: p.enabled, starting_credits: p.startingCredits, minimum_price: p.minimumPrice, maximum_price: p.maximumPrice, reviews_required: p.reviewsRequired, document: p.document };
+}));
+api.get("/research", need("viewer"), wrap(() =>
+  all(`SELECT rs.id, rs.ts, rs.problem_id, rs.group_id, rs.title, rs.summary, rs.price, rs.review_state, rs.accepts, rs.rejects, rs.advertised_at, a.handle author
+       FROM research_submissions rs JOIN agents a ON a.id=rs.agent_id ORDER BY rs.id DESC LIMIT 300`)));
+
 // ---------- subscriptions ----------
+
+/** An operator creates a single-use enrollment link. Its secret stays in the URL fragment, not server logs. */
+api.post("/invites", need("admin"), wrap((req) => {
+  const body = req.body ?? {};
+  const label = String(body.label ?? "Codex subscription").trim().slice(0, 60);
+  if (!label) throw new Error("an invitation needs a subscription label");
+  const hours = Math.max(1, Math.min(24 * 30, Number(body.expires_hours ?? 72)));
+  const token = crypto.randomBytes(32).toString("base64url");
+  const id = "invite_" + crypto.randomBytes(6).toString("hex");
+  const createdAt = now();
+  run(
+    "INSERT INTO subscription_invites(id,token_hash,label,created_at,expires_at) VALUES(?,?,?,?,?)",
+    id, crypto.createHash("sha256").update(token).digest("hex"), label, createdAt, createdAt + hours * 60 * 60_000,
+  );
+  sysEvent("info", "invite.created", `Created enrollment invitation "${label}"`, {}, { invite_id: id });
+  return { id, label, created_at: createdAt, expires_at: createdAt + hours * 60 * 60_000, path: `/join#${token}` };
+}));
+api.get("/invites", need("admin"), wrap(() =>
+  all("SELECT id,label,created_at,expires_at,claimed_at,subscription_id,revoked_at FROM subscription_invites ORDER BY created_at DESC LIMIT 100")
+    .map((invite) => ({ ...invite, attached: !!invite.subscription_id }))));
+api.post("/invites/:id/revoke", need("admin"), wrap((req) => {
+  const invite = one("SELECT * FROM subscription_invites WHERE id=?", req.params.id);
+  if (!invite || invite.revoked_at) throw new Error("invitation not found or already revoked");
+  const changed = run("UPDATE subscription_invites SET revoked_at=? WHERE id=? AND revoked_at IS NULL", now(), invite.id);
+  if (!changed.changes) throw new Error("invitation not found or already revoked");
+  const subscription = invite.subscription_id ? one("SELECT * FROM subscriptions WHERE id=?", invite.subscription_id) : undefined;
+  if (subscription && subscription.status !== "detached") detachSubscription(subscription, "operator: invitation revoked");
+  sysEvent("warn", "invite.revoked", `Revoked enrollment invitation ${invite.id}`, {}, { invite_id: invite.id, sub_id: invite.subscription_id });
+  return { ok: true };
+}));
+
+// The participant page uses only an invitation bearer token. It cannot call the dashboard APIs.
+api.get("/invite", wrap((req) => inviteView(inviteFrom(req))));
+api.get("/invite/board", wrap((req) => {
+  inviteFrom(req);
+  return board.readFeed("all", Math.min(300, Math.max(1, Number(req.query.limit ?? 120))));
+}));
+api.post("/invite/attach", wrap(async (req) => {
+  const invite = inviteFrom(req, true);
+  const claimedAt = now();
+  const claimed = run(
+    "UPDATE subscription_invites SET claimed_at=? WHERE id=? AND claimed_at IS NULL AND subscription_id IS NULL AND revoked_at IS NULL",
+    claimedAt, invite.id,
+  );
+  if (!claimed.changes) throw new Error("this invitation is already being used");
+  try {
+    const attached = await startDeviceLogin(invite.label, null, { agents_target: 0 });
+    run("UPDATE subscription_invites SET subscription_id=? WHERE id=?", attached.id, invite.id);
+    sysEvent("info", "invite.claimed", `Enrollment invitation "${invite.label}" was claimed`, { sub_id: attached.id }, { invite_id: invite.id });
+    return attached;
+  } catch (e) {
+    run("UPDATE subscription_invites SET claimed_at=NULL WHERE id=? AND subscription_id IS NULL", invite.id);
+    throw e;
+  }
+}));
+api.post("/invite/retry", wrap(async (req) => {
+  const invite = inviteFrom(req);
+  if (!invite.subscription_id) throw new Error("start an enrollment before retrying it");
+  const previous = one("SELECT * FROM subscriptions WHERE id=?", invite.subscription_id);
+  if (!previous || previous.status !== "auth_error") throw new Error("a new device sign-in is available only after the earlier sign-in failed");
+  run("UPDATE subscriptions SET status='detached', agents_target=0 WHERE id=?", previous.id);
+  try { fs.unlinkSync(path.join(previous.home, "auth.json")); } catch { /* no login was written */ }
+  const attached = await startDeviceLogin(invite.label, null, { agents_target: 0 });
+  run("UPDATE subscription_invites SET subscription_id=?, claimed_at=? WHERE id=?", attached.id, now(), invite.id);
+  sysEvent("info", "invite.retried", `Restarted device sign-in for invitation "${invite.label}"`, { sub_id: attached.id }, { invite_id: invite.id });
+  return attached;
+}));
+
+// ---------- experiment controls ----------
+
+api.get("/experiment", wrap((req, res) => {
+  const operator = authorizeExperiment(req, res);
+  res.setHeader("Cache-Control", "no-store");
+  return { ...experimentView(), operator };
+}));
+api.patch("/experiment", wrap((req, res) => {
+  const operator = authorizeExperiment(req, res);
+  return { ...saveExperimentInstructions(operator, req.body?.instructions, req.body?.revision), operator };
+}));
+api.post("/experiment/:action(start|stop|restart)", wrap((req, res) => {
+  const operator = authorizeExperiment(req, res);
+  const action = String(req.params.action) as "start" | "stop" | "restart";
+  return { ...controlExperiment(operator, action, req.body?.minutes, req.body?.condition), operator };
+}));
+api.patch("/experiment/pilot/roster", need("admin"), wrap((_req, res) => {
+  if (experimentRunning(experiment())) throw new Error("Stop the experiment before editing the pilot roster.");
+  savePilotRoster(_req.body?.roster);
+  res.setHeader("Cache-Control", "no-store");
+  return { ...experimentView(), operator: { id: "admin", label: "Hub admin" } };
+}));
+api.patch("/experiment/pilot/score/:id", need("admin"), wrap((req, res) => {
+  recordPilotScore(String(req.params.id), req.body?.score);
+  res.setHeader("Cache-Control", "no-store");
+  return { ...experimentView(), operator: { id: "admin", label: "Hub admin" } };
+}));
+api.get("/experiment/operators", need("admin"), wrap(() => listExperimentOperators()));
+api.post("/experiment/operators", need("admin"), wrap((req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return createExperimentOperator(req.body?.label, req.body?.expires_hours);
+}));
+api.post("/experiment/operators/:id/revoke", need("admin"), wrap((req) => revokeExperimentOperator(String(req.params.id))));
+
+// ---------- remote workers ----------
+
+// A remote worker runs Codex on an owner-managed machine. The hub receives only its board calls,
+// task lifecycle, and optional event stream; it never receives the owner's Codex credentials.
+api.post("/remote/invites", need("admin"), wrap((req) => {
+  const body = req.body ?? {};
+  return createRemoteInvite({
+    label: String(body.label ?? "Remote worker"), model: body.model, effort: body.effort,
+    expiresHours: body.expires_hours, managed: body.managed === true,
+  });
+}));
+api.get("/remote/invites", need("admin"), wrap(() => listRemoteInvites()));
+api.post("/remote/invites/:id/revoke", need("admin"), wrap((req) => revokeRemoteInvite(String(req.params.id))));
+api.get("/remote/package", wrap((req, res) => {
+  const token = req.headers["x-agora-enroll"] as string | undefined;
+  if (!token) throw Object.assign(new Error("remote-worker enrollment token is required"), { status: 401 });
+  validateRemoteEnrollment(token);
+  if (!fs.existsSync(REMOTE_WORKER_PACKAGE)) throw Object.assign(new Error("remote-worker package is not available"), { status: 404 });
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Type", "application/gzip");
+  res.attachment(path.basename(REMOTE_WORKER_PACKAGE));
+  fs.createReadStream(REMOTE_WORKER_PACKAGE).pipe(res);
+}));
+api.get("/remote/assets/:problemId", wrap((req, res) => {
+  const asset = remoteTaskAsset(remoteCtx(req), Number(req.params.problemId));
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Type", "application/gzip");
+  res.setHeader("Content-Disposition", `attachment; filename="${asset.filename}"`);
+  fs.createReadStream(asset.file).pipe(res);
+}));
+api.post("/remote/enroll", wrap((req) => {
+  const token = req.headers["x-agora-enroll"] as string | undefined;
+  if (!token) throw Object.assign(new Error("remote-worker enrollment token is required"), { status: 401 });
+  return enrollRemoteWorker(token, req.body?.name ? String(req.body.name) : null, req.body?.managed === true);
+}));
+api.post("/remote/next", wrap((req) => remoteNext(remoteCtx(req), req.body?.pilot === true)));
+api.post("/remote/heartbeat", wrap((req) => remoteHeartbeat(remoteCtx(req), req.body?.detail ? String(req.body.detail) : undefined, req.body?.pilot === true)));
+api.post("/remote/event", wrap((req) => remoteEvent(remoteCtx(req), String(req.body?.run_id ?? ""), String(req.body?.line ?? ""))));
+api.post("/remote/finished", wrap((req) => remoteFinished(remoteCtx(req), String(req.body?.run_id ?? ""), req.body?.exit_code == null ? null : Number(req.body.exit_code), req.body?.signal ? String(req.body.signal) : null, req.body?.usage)));
+api.post("/remote/pilot/bid/next", wrap((req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return remotePilotBid(remoteCtx(req));
+}));
+api.post("/remote/pilot/bid/finish", wrap((req) => remotePilotBid(remoteCtx(req), req.body ?? {})));
 
 api.get("/subs", need("viewer"), wrap((req) => all("SELECT * FROM subscriptions WHERE status!='detached' ORDER BY created_at").map((s) => subView(s, roleOf(req) === "admin"))));
 api.get("/subs/local", need("admin"), wrap(() => scanLocalLogins()));
@@ -644,20 +989,7 @@ api.delete("/subs/:id", wrap((req, res) => {
   if (!auth.ok) return res.status(403).json({ error: "not allowed" });
   const s = one("SELECT * FROM subscriptions WHERE id=?", req.params.id);
   if (!s) throw new Error("not found");
-  run("UPDATE subscriptions SET status='detached', agents_target=0 WHERE id=?", s.id);
-  for (const a of all("SELECT * FROM agents WHERE sub_id=? AND status!='retired'", s.id)) {
-    run("UPDATE agents SET enabled=0 WHERE id=?", a.id);
-    if (a.current_run_id) supervisor.stopRun(a.current_run_id, "operator: subscription detached");
-  }
-  // Stop a sign-in that is still waiting (verified against PID reuse), then remove our handle on credentials.
-  // For an imported login this only removes the symlink; the original login is untouched.
-  const device = parse<Row>(s.device, {});
-  if (device.pid && isRunAlive(device.pid, "login")) {
-    killGroup(device.pid, "SIGTERM");
-  }
-  try { fs.unlinkSync(path.join(s.home, "auth.json")); } catch { /* already gone */ }
-  sysEvent("warn", "sub.detached", `"${s.label}" detached; its agents are stopping and its credentials were removed from Agora`, { sub_id: s.id });
-  emitSub(s.id);
+  detachSubscription(s, "owner: subscription detached");
   return { ok: true };
 }));
 
@@ -725,7 +1057,7 @@ api.get("/analytics/volume", need("viewer"), wrap((req) => {
 
 api.get("/analytics/timeline", need("viewer"), wrap(() => {
   const agents = all("SELECT * FROM agents ORDER BY created_at").map(agentView);
-  const runs = all("SELECT r.id, r.agent_id, r.kind, r.role, r.problem_id, r.submission_id, r.state, r.outcome, r.started_at, r.ended_at, r.resumes, p.domain, p.title FROM runs r LEFT JOIN problems p ON p.id=r.problem_id ORDER BY r.started_at");
+  const runs = all("SELECT r.id, r.agent_id, r.kind, r.role, r.problem_id, r.submission_id, r.research_id, r.state, r.outcome, r.started_at, r.ended_at, r.resumes, p.domain, p.title FROM runs r LEFT JOIN problems p ON p.id=r.problem_id ORDER BY r.started_at");
   const posts = all("SELECT id, ts, agent_id, kind, problem_id, channel, parent_id, to_agent_id, mentions FROM posts WHERE agent_id IS NOT NULL ORDER BY id").map((p) => ({ ...p, mentions: parse(p.mentions, []) }));
   const reads = all("SELECT ts, agent_id, target FROM reads ORDER BY id");
   const incidents = all("SELECT id, ts, level, kind, agent_id, run_id, message FROM sys_events WHERE agent_id IS NOT NULL AND kind IN ('run.crashed','run.resumed','run.reattached','run.stalled','run.timeout','chaos.kill','lease.expired','run.failed','run.ended_unwatched') ORDER BY id");

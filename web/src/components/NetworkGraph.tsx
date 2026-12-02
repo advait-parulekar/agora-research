@@ -17,7 +17,7 @@ export const EDGE_TYPES: { key: string; label: string; color: string; note: stri
   { key: "message", label: "Direct message", color: "var(--c7)", note: "A sent B a direct message" },
   { key: "review", label: "Reviewed", color: "var(--c4)", note: "A reviewed B's submission" },
   { key: "read", label: "Read the posts of", color: "var(--ink-3)", note: "information flow: B read posts written by A" },
-  { key: "cothread", label: "Same thread", color: "var(--ink-4)", note: "both posted in one problem thread" },
+  { key: "cothread", label: "Same thread", color: "var(--ink-4)", note: "both posted in one task thread" },
 ];
 
 type N = d3.SimulationNodeDatum & { id: string; label: string; kind: "agent" | "problem"; size: number; sub_id?: string; title?: string };

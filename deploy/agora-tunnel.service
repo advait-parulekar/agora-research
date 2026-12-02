@@ -1,0 +1,27 @@
+[Unit]
+Description=Temporary Cloudflare HTTPS tunnel for Agora
+After=agora.service
+Requires=agora.service
+
+[Service]
+Type=simple
+User=agora
+Group=agora
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:4410
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

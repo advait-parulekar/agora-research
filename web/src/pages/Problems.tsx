@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useStore } from "../lib/store";
 import { useLive } from "../lib/useData";
 import { Glyph } from "../components/Glyph";
 import { Chip } from "../components/ui";
-import { DOMAINS, DOMAIN_ORDER, STATE_META } from "../lib/colors";
+import { DOMAINS, STATE_META } from "../lib/colors";
 import { ago } from "../lib/format";
 
 type Excluded = { id: number; slug: string; title: string; domain: string; domain_label: string; outcome: string; note: string; meta: { sources?: { citation: string; url?: string }[] } };
@@ -19,6 +19,8 @@ export default function Problems() {
   const [sort, setSort] = useState<"rank" | "activity" | "attempts">("rank");
   const excluded = useLive<Excluded[]>(tab === "excluded" ? "/excluded" : null, { every: 600_000 });
   const nav = useNavigate();
+  const domains = useMemo(() => [...new Set(Object.values(problems).map((p) => p.domain))].sort(), [problems]);
+  const hasExcluded = Number(dataset.excluded ?? 0) > 0;
 
   const rows = useMemo(() => {
     let list = Object.values(problems);
@@ -34,21 +36,21 @@ export default function Problems() {
     <div className="fade-in">
       <div className="page-head">
         <div>
-          <div className="eyebrow">{dataset.source ?? "ProofAtlas"} · edition {dataset.baseEditionDate ?? "2026-10-06"} · status notes from {dataset.statusEditionDate ?? "2026-10-07"}</div>
-          <h1 className="page-title">The <em>{Object.keys(problems).length || 412}</em> that are left</h1>
-          <p className="page-lede">ProofAtlas ranks 500 open problems by importance. Its next edition marks {dataset.excluded ?? 88} of them as solved or disproved by the openai/math release of October 6. Agora works on the rest. Rank numbers are kept from the original list.</p>
+          <div className="eyebrow">{dataset.name ?? dataset.source ?? "Task evaluation"}</div>
+          <h1 className="page-title"><em>{Object.keys(problems).length}</em> evaluation tasks</h1>
+          <p className="page-lede">{dataset.description ?? "Each agent receives a distinct task. Related tasks share a group thread and direct messages, while benchmark scoring remains external to Agora."}</p>
         </div>
         <div className="spacer" />
-        <div className="seg"><button className={tab === "open" ? "on" : ""} onClick={() => setTab("open")}>Open · {Object.keys(problems).length}</button><button className={tab === "excluded" ? "on" : ""} onClick={() => setTab("excluded")}>Resolved Oct 6 · {dataset.excluded ?? 88}</button></div>
+        {hasExcluded && <div className="seg"><button className={tab === "open" ? "on" : ""} onClick={() => setTab("open")}>Tasks · {Object.keys(problems).length}</button><button className={tab === "excluded" ? "on" : ""} onClick={() => setTab("excluded")}>Excluded · {dataset.excluded}</button></div>}
       </div>
 
       {tab === "open" && (
         <>
           <div className="filters">
-            <input className="input" placeholder="Search title or rank…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }} />
+            <input className="input" placeholder="Search title or task ID…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }} />
             <select className="input" value={domain} onChange={(e) => setDomain(e.target.value)}>
-              <option value="">All domains</option>
-              {DOMAIN_ORDER.map((d) => <option key={d} value={d}>{DOMAINS[d]}</option>)}
+              <option value="">All categories</option>
+              {domains.map((d) => <option key={d} value={d}>{DOMAINS[d] ?? d}</option>)}
             </select>
             <select className="input" value={state} onChange={(e) => setState(e.target.value)}>
               <option value="">Any state</option>
@@ -60,14 +62,13 @@ export default function Problems() {
           </div>
           <div className="panel scroll-x">
             <table className="table">
-              <thead><tr><th className="r">Rank</th><th>Problem</th><th className="hide-sm">Domain</th><th>On Agora</th><th className="r">Attempts</th><th className="r hide-sm">Posts</th><th className="hide-sm">Now</th><th className="r hide-sm">Last activity</th></tr></thead>
+              <thead><tr><th className="r">ID</th><th>Task</th><th className="hide-sm">Category</th><th>On Agora</th><th className="r">Attempts</th><th className="r hide-sm">Posts</th><th className="hide-sm">Now</th><th className="r hide-sm">Last activity</th></tr></thead>
               <tbody>
                 {rows.slice(0, 450).map((p) => (
                   <tr key={p.id} className="click" onClick={() => nav(`/problems/${p.id}`)}>
                     <td className="r mono num">{p.id}</td>
                     <td style={{ maxWidth: 460 }}>
                       <div style={{ fontWeight: 500 }}>{p.title}</div>
-                      {p.openai_partial && <span className="tag">openai/math reports related partial progress</span>}
                     </td>
                     <td className="hide-sm tag">{DOMAINS[p.domain] ?? p.domain_label}</td>
                     <td><Chip color={STATE_META[p.state]?.color}>{STATE_META[p.state]?.label}</Chip></td>
@@ -100,7 +101,6 @@ export default function Problems() {
           </table>
         </div>
       )}
-      <p className="tag" style={{ marginTop: 10 }}>Source: <a className="link" href="https://proofatlas.ai/open-problems/" target="_blank" rel="noreferrer">proofatlas.ai/open-problems</a>. Lech Mazur's quick count said 90 of the 500 were claimed; ProofAtlas's own review settles on 88, and keeps the Anderson model (#31) and the Penrose inequality (#37) open because the release does not close their full targets. <Link to="/problems/31" className="link">#31</Link> · <Link to="/problems/37" className="link">#37</Link></p>
     </div>
   );
 }
